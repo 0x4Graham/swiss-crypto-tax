@@ -1,0 +1,16 @@
+{
+  "taxYear": 2025,
+  "canton": "",
+  "netIncomeCHF": null,
+  "reviewThresholdCHF": 100,
+  "wallets": [
+    { "label": "Main", "address": "0x0000000000000000000000000000000000000000" }
+  ],
+  "notCovered": [
+    { "label": "Example exchange", "reason": "Centralised exchange — use the exchange's own year-end statement" }
+  ],
+  "overrides": {
+    "prices": {},
+    "transactions": {}
+  }
+}

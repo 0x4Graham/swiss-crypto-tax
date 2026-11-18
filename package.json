@@ -1,0 +1,13 @@
+{
+  "name": "tasx",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Swiss tax reporting for self-custody crypto wallets, built on the Zerion API",
+  "type": "module",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "report": "node src/cli.mjs",
+    "demo": "node src/cli.mjs --demo",
+    "test": "node --test test/"
+  }
+}

@@ -1,0 +1,6 @@
+.env
+.cache/
+out/
+node_modules/
+# contains your wallet addresses and personal tax inputs
+tasx.config.json
