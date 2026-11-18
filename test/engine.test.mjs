@@ -136,3 +136,41 @@ test("an outlier Zerion price is replaced by the nearest sane one", async () => 
   close(r.incomeTotal, 1000 * 0.05);
   close(r.realizedTotal, 1000 * 0.02 - 1000 * 0.05);
 });
+
+test("an Aave borrow is a loan, not income, and stays on the books as debt until repaid", async () => {
+  const { tx, xfer } = await import("../src/demo.mjs");
+  const { DEBT_TOKEN } = await import("../src/engine.mjs");
+  const W = "0x1111111111111111111111111111111111111111";
+  const POOL = "0x2222222222222222222222222222222222222222";
+  const debt = (dir, qty) => ({ ...xfer(dir, "ETH", qty, null, POOL, W), fungible_info: { id: "vdebt-weth", symbol: "variableDebtEthWETH", name: "Aave variable debt WETH" } });
+  const txs = [
+    tx(W, "2025-03-01T00:00:00Z", "receive", "ethereum", [xfer("in", "ETH", 10, 2000, POOL, W), debt("in", 10)], { sentFrom: W }),
+    tx(W, "2025-09-01T00:00:00Z", "send", "ethereum", [xfer("out", "ETH", 4, 2500, W, POOL), debt("out", 4)]),
+  ];
+  const r = runEngine([{ wallet: { label: "W", address: W }, transactions: txs }], bounds);
+  assert.ok(DEBT_TOKEN.test("stableDebtUSDC"));
+  assert.deepEqual(r.yearTxs.map((t) => t.category), ["borrow", "repay"]);
+  assert.equal(r.income.length, 0);
+  assert.equal(r.review.length, 0);
+  close(r.trading.borrowed, 20000);
+  assert.equal(r.debts.length, 1);
+  close(r.debts[0].qty, 6);
+  assert.equal(r.debts[0].underlying, "WETH");
+  assert.equal(r.debts[0].underlyingFid, "eth");
+  assert.ok(!r.holdings.some((h) => /Debt/.test(h.symbol)));
+});
+
+test("an Aave receipt token without a market price is valued at the supplied asset's price", async () => {
+  const { underlyingSymbol } = await import("../src/valuation.mjs");
+  const known = new Map([["wstETH", "wsteth"], ["ETH", "eth"], ["USDC", "usdc"]]);
+  assert.equal(underlyingSymbol("aEthwstETH", known), "wstETH");
+  assert.equal(underlyingSymbol("aEthLidowstETH", known), "wstETH");
+  assert.equal(underlyingSymbol("spWETH", known), "ETH");
+  assert.equal(underlyingSymbol("aUSDC", known), "USDC");
+  assert.equal(underlyingSymbol("ARB", known), null);
+  const holdings = [{ fid: "a-wsteth", symbol: "aEthwstETH", name: "", qty: 24, lastPrice: null, byWallet: [] }];
+  const priceAt = async (h) => (h.fid === "wsteth" ? { value: 2600, tsMs: bounds.endMs } : null);
+  const [v] = await valueHoldings(holdings, { priceAt, fidBySymbol: known });
+  assert.equal(v.value, 24 * 2600);
+  assert.equal(v.estimated, false);
+});

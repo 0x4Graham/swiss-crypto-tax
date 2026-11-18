@@ -25,5 +25,6 @@
   },
   "incomeRules": [],
   "validators": [],
-  "exchanges": {}
+  "exchanges": {},
+  "taxStatus": ""
 }

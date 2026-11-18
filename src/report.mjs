@@ -103,6 +103,25 @@ ${
     : ""
 }
 
+${
+  d.debts?.length
+    ? `<h3 style="margin:22px 0 6px">Debts on 31.12.${year} <small style="font-weight:400;color:var(--muted)">Schuldenverzeichnis</small></h3>
+<p class="lead">Loans still open on lending protocols, from debt tokens received minus debt tokens burned, at the borrowed asset's year-end price. Debts are deductible from taxable wealth and the interest paid is deductible from income. Accrued interest is not included, so the true balance is slightly higher; check it against the protocol.</p>
+${table(
+  [
+    { h: "Debt token", f: (x) => `<b>${esc(x.symbol)}</b>` },
+    { h: "Borrowed asset", f: (x) => esc(x.underlying) },
+    { h: "Amount owed", n: 1, f: (x) => fmtQty(x.qty) },
+    { h: "Price CHF", n: 1, f: (x) => fmtCHF(x.price) },
+    { h: "Debt CHF", n: 1, f: (x) => fmtCHF(x.value) },
+    { h: "Wallet", f: (x) => x.byWallet.map(([w]) => `<span class="chip">${esc(d.labelOf(w))}</span>`).join(" ") },
+  ],
+  d.debts,
+  ["Total", "", "", "", fmtCHF(sum(d.debts, (x) => x.value)), ""],
+)}`
+    : ""
+}
+
 <h2>2. Income tax <small>rewards and airdrops received in ${year}</small></h2>
 <p class="lead">Rewards and airdrops valued in CHF at the moment of receipt; declare the total as income from movable assets (Ertrag aus beweglichem Vermögen). “Probable” rows are transactions your wallet sent that returned tokens and took nothing: usually a claim, sometimes a withdrawal Zerion did not decode. Mark any that are not income as <code>not_income</code> under <code>overrides.transactions</code>.</p>
 ${cfg.incomeRules?.length ? `<div class="note">Rows labelled ${cfg.incomeRules.map((r) => `“${esc(r.label ?? "rule")}”`).join(", ")} come from a standing rule in the config. Token compensation from employment is normally declared through the salary certificate (Lohnausweis): check what your employer reported, and at which date and value, so it is not taxed twice.</div>` : ""}

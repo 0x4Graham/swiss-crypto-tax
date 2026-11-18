@@ -57,15 +57,46 @@ thead th{font:500 12px/1.2 var(--mono);letter-spacing:.04em;color:var(--muted);w
 .asks{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;list-style:none}
 .asks li{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:4px;padding:12px 14px}
 .asks li.bad{border-left-color:var(--bad)}
+.asks li.done{border-left-color:var(--good)}
 .asks b{display:block;margin-bottom:2px}
 .asks span{color:var(--muted)}
 .year{border-top:2px solid var(--ink);padding-top:22px;gap:18px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}
 .cols>div{display:flex;flex-direction:column;gap:8px;min-width:0}
+a{color:var(--accent)}
+code{font:12px var(--mono)}
+details{background:var(--surface);border:1px solid var(--line);border-radius:6px}
+details>summary{cursor:pointer;padding:11px 14px;font-weight:500}
+details>.scroll{border:0;border-top:1px solid var(--line);border-radius:0 0 6px 6px}
+details td,details th{font-size:13px;padding:7px 10px}
 .fine{font-size:13px;color:var(--muted)}
 .fine li{margin-bottom:4px}
 ul.fine{padding-left:18px;margin:0;max-width:78ch}
 `;
+
+const EXPLORER = {
+  ethereum: "etherscan.io",
+  base: "basescan.org",
+  arbitrum: "arbiscan.io",
+  optimism: "optimistic.etherscan.io",
+  polygon: "polygonscan.com",
+  xdai: "gnosisscan.io",
+  scroll: "scrollscan.com",
+  linea: "lineascan.build",
+  avalanche: "snowtrace.io",
+  "binance-smart-chain": "bscscan.com",
+  "zksync-era": "explorer.zksync.io",
+  berachain: "berascan.com",
+  solana: "solscan.io",
+};
+const short = (h) => (h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-6)}` : h);
+const link = (chain, kind, id) => {
+  const host = EXPLORER[chain];
+  if (!host || !id || id.includes(":") || id === "external") return `<code>${esc(short(id ?? ""))}</code>`;
+  const path = kind === "tx" ? "tx" : chain === "solana" ? "account" : "address";
+  return `<a href="https://${host}/${path}/${esc(id)}" target="_blank" rel="noopener"><code>${esc(short(id))}</code></a>`;
+};
+const kindOf = (c) => (c === "send_external" ? "Sent" : c === "receive_self" ? "Received (own tx)" : c === "prediction_market" ? "Prediction market" : "Received");
 
 const chf0 = (n) => fmtCHF(n, 0);
 const pct = (x) => `${(x * 100).toFixed(0)}%`;
@@ -82,6 +113,19 @@ function bars(title, note, rows, legend) {
         `<div class="bar-row"><span class="n">${r.year}</span><div class="track"><div class="seg a" style="width:${((r.a / max) * 100).toFixed(2)}%"></div><div class="seg b" style="width:${((r.b / max) * 100).toFixed(2)}%"></div></div><span class="n">${chf0(r.a + r.b)}</span></div>`,
     )
     .join("")}<div class="legend">${legend.map(([c, l]) => `<span><i class="seg ${c}"></i>${esc(l)}</span>`).join("")}</div>${note ? `<p class="fine">${esc(note)}</p>` : ""}</div>`;
+}
+
+function counterparties(s) {
+  const m = new Map();
+  for (const r of s.review) {
+    const key = r.counterparty || "unknown";
+    const c = m.get(key) ?? m.set(key, { address: key, chain: r.chain, chains: new Set(), wallets: new Set(), n: 0, in: 0, out: 0 }).get(key);
+    c.n++;
+    c.chains.add(r.chain);
+    c.wallets.add(r.wallet);
+    c[r.category === "send_external" ? "out" : "in"] += r.value ?? 0;
+  }
+  return [...m.values()].sort((a, b) => b.in + b.out - (a.in + a.out));
 }
 
 export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount, exchanges = [] }) {
@@ -110,6 +154,7 @@ export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount,
             row(stakeLabel, (s) => `${chf0(s.inDefiCHF)}`, "sub"),
           ]
         : []),
+      ...(S.some((s) => s.debtsCHF > 0) ? [row("Open DeFi loans to deduct, 31 December", (s) => chf0(s.debtsCHF), "rule")] : []),
       row("Taxable income", (s) => `<span class="big">${chf0(s.incomeCHF)}</span>`, "head rule"),
       ...(ruleLabels.length ? [row(esc(ruleLabels.join(", ")), (s) => chf0(ruled(s)), "sub")] : []),
       ...(S.some((s) => staking(s) > 0) ? [row("validator rewards, estimated", (s) => chf0(staking(s)), "sub")] : []),
@@ -141,18 +186,27 @@ export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount,
       t: "Are your ETH validators still running?",
       d: `${deposits.map((v) => `${fmtQty(v.qty)} ETH went to the beacon chain deposit contract on ${fmtDate(v.time)}`).join(", and ")}. Exits and rewards arrive without a transaction, so I cannot see them. The wealth figures assume the ETH is still yours (${S.map((s) => `${s.taxYear}: CHF ${chf0(s.inDefiCHF)}`).join(", ")}). If a validator exited to an address that is not in the wallet list, tell me which. Consensus rewards are taxable income and are not in the income figures.`,
     },
-    ruleLabels.length && {
+    ruleLabels.length && cfg.incomeRules.every((r) => r.onSalaryCertificate === false) && {
+      done: true,
+      t: `“${ruleLabels.join(", ")}” is declared here, not through the salary certificate`,
+      d: `You confirmed these tokens are not on your Lohnausweis, so they are declared as income at the CHF value on the day each batch arrived (${S.filter((s) => ruled(s) > 0).map((s) => `${s.taxYear}: CHF ${chf0(ruled(s))}`).join(", ") || "none in these years"}). Whether this is employment income, and whether social security contributions are due on it, depends on the arrangement behind it; raise it with your tax advisor.`,
+    },
+    ruleLabels.length && !cfg.incomeRules.every((r) => r.onSalaryCertificate === false) && {
       t: `Is the income marked “${ruleLabels.join(", ")}” already on your salary certificate?`,
       d: `Tokens matching your income rules are counted as income at the CHF value on the day it arrived (${S.filter((s) => ruled(s) > 0).map((s) => `${s.taxYear}: CHF ${chf0(ruled(s))}`).join(", ") || "none in these years"}). Token compensation is normally reported by the employer on the Lohnausweis. If it was, use the employer's figure and do not declare it a second time.`,
     },
-    {
+    cfg.taxStatus === "private" && {
+      t: "Filing as a private investor, with two criteria outside the safe harbour",
+      d: `You are filing as a private investor, so swap gains are treated as tax-free and are not declared as income. The safe harbour is not fully met: the 6-month holding test fails in every year, and turnover is ${S.map((s) => (s.openingValueCHF > 0 ? `${(s.turnoverCHF / s.openingValueCHF).toFixed(1)}× in ${s.taxYear}` : "")).filter(Boolean).join(", ")} against a limit of 5×. That does not make you a trader, but it is what a tax office would look at if it questioned the status, so keep the realised-gains files with your records.`,
+    },
+    cfg.taxStatus !== "private" && {
       bad: S.some((s) => s.traderIndicators.some((c) => c.status === "not met")),
       t: "Private investor or professional trader?",
       d: `The 6-month holding test fails in every year, and turnover is ${S.map((s) => (s.openingValueCHF > 0 ? `${(s.turnoverCHF / s.openingValueCHF).toFixed(1)}× in ${s.taxYear}` : "")).filter(Boolean).join(", ")} against a limit of 5×. Stablecoin-to-stablecoin swaps count toward turnover here. If the tax office classified you as a trader, the swap gains would become taxable income. Take this to a Swiss tax advisor.`,
     },
     {
       t: "What were the large external transfers?",
-      d: `${S.map((s) => `${s.reviewItems} in ${s.taxYear} (CHF ${chf0(s.reviewValueCHF)})`).join(", ")} of CHF ${cfg.reviewThresholdCHF ?? 100} or more went to or came from addresses outside your wallets. Receipts that were pay, rewards or airdrops are income and are not counted yet. Each year's review.csv lists them.`,
+      d: `${S.map((s) => `${s.reviewItems} in ${s.taxYear} (CHF ${chf0(s.reviewValueCHF)})`).join(", ")} of CHF ${cfg.reviewThresholdCHF ?? 100} or more went to or came from addresses outside your wallets. Receipts that were pay, rewards or airdrops are income and are not counted yet. Every one is listed with its transaction link under each year below.`,
     },
     cfg.notCovered?.length && {
       t: "Accounts this does not cover",
@@ -186,11 +240,17 @@ export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount,
       }
     </div>
   </div>
-  <div><h3 style="margin-bottom:8px">Largest transfers to classify</h3>
+  <div style="display:flex;flex-direction:column;gap:10px"><h3>Transfers to classify</h3>
+    <details><summary>By counterparty: ${counterparties(s).length} addresses, largest first</summary>
     ${table(
-      [{ h: "Date" }, { h: "Wallet", n: 1 }, { h: "Type", n: 1 }, { h: "Assets", n: 1 }, { h: "Value", n: 1 }],
-      s.topReview.slice(0, 6).map((r) => tr([fmtDate(r.time), esc(r.wallet), esc((CATEGORY[r.category] ?? r.category).replace(/ \(.*/, "")), esc(r.assets), chf0(r.value)])),
-    )}
+      [{ h: "Counterparty" }, { h: "Chains", n: 1 }, { h: "Transfers", n: 1 }, { h: "Received", n: 1 }, { h: "Sent", n: 1 }, { h: "Your wallets", n: 1 }],
+      counterparties(s).map((c) => tr([link(c.chain, "address", c.address), esc([...c.chains].join(", ")), c.n, chf0(c.in), chf0(c.out), esc([...c.wallets].join(", "))])),
+    )}</details>
+    <details><summary>All ${s.review.length} transfers of CHF ${cfg.reviewThresholdCHF ?? 100} or more, with transaction links</summary>
+    ${table(
+      [{ h: "Date" }, { h: "Wallet", n: 1 }, { h: "Chain", n: 1 }, { h: "Direction", n: 1 }, { h: "Assets", n: 1 }, { h: "Value", n: 1 }, { h: "Counterparty", n: 1 }, { h: "Transaction", n: 1 }],
+      s.review.map((r) => tr([fmtDate(r.time), esc(r.wallet), esc(r.chain), kindOf(r.category), esc(r.assets), chf0(r.value), link(r.chain, "address", r.counterparty), link(r.chain, "tx", r.hash)])),
+    )}</details>
   </div>
   <p class="fine">${s.estimatedPrices.length} small holdings (CHF ${chf0(s.estimatedValueCHF)} together) use their last transaction price because Zerion has no year-end price. ${s.priceFixes.length ? `${s.priceFixes.length} outlier price(s) corrected: ${s.priceFixes.map((f) => esc(f.symbol)).join(", ")}. ` : ""}${s.negativeBalances} balances came out negative and count as zero. Zerion's own wallet charts sum to CHF ${chf0(s.chartWealthCHF)} at year end; they leave out validator stakes and some chains.</p>
 </section>`;
@@ -217,7 +277,7 @@ export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount,
 
 <section>
   <h2>Open questions that change the numbers</h2>
-  <ul class="asks">${asks.map((a) => `<li class="${a.bad ? "bad" : ""}"><b>${esc(a.t)}</b><span>${esc(a.d)}</span></li>`).join("")}</ul>
+  <ul class="asks">${asks.map((a) => `<li class="${a.bad ? "bad" : a.done ? "done" : ""}"><b>${esc(a.t)}</b><span>${esc(a.d)}</span></li>`).join("")}</ul>
 </section>
 
 <section>

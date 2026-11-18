@@ -109,14 +109,23 @@ for (const year of years) {
 
   const result = runEngine(walletData, { startMs, endMs, overrides: cfg.overrides, incomeRules: cfg.incomeRules, validators: cfg.validators });
   log(`${year}: valuing ${result.holdings.length} assets at year end…`);
-  const valued = await valueHoldings(result.holdings, { priceAt, overrides: cfg.overrides?.pricesByYear?.[year] ?? (years.length === 1 ? cfg.overrides?.prices : undefined) });
+  const valued = await valueHoldings(result.holdings, { priceAt, overrides: cfg.overrides?.pricesByYear?.[year] ?? (years.length === 1 ? cfg.overrides?.prices : undefined), fidBySymbol: result.fidBySymbol });
 
+  // debts: debt-token balance priced at the borrowed asset's year-end price
+  const debts = [];
+  for (const d of result.debts) {
+    const q = d.underlyingFid ? await priceAt({ fid: d.underlyingFid }) : null;
+    const p = q?.value > 0 ? q : null;
+    const price = p?.value ?? d.lastPrice;
+    debts.push({ ...d, price, value: price != null ? d.qty * price : null, source: p ? "Zerion" : "last transaction price" });
+  }
   const openingKnown = values.some((v) => v.openingValue != null);
   const indicators = traderIndicators({
     trading: result.trading,
     realizedTotal: result.realizedTotal,
     openingValue: openingKnown ? sum(values, (v) => v.openingValue?.value) : null,
     netIncomeCHF: cfg.netIncomeByYear?.[year] ?? cfg.netIncomeCHF,
+    debtsOpen: debts.some((d) => (d.value ?? 0) >= 50),
     hasLoansToday: walletData.some((w) => w.positions.some((p) => p.attributes?.position_type === "loan")),
   });
 
@@ -134,6 +143,7 @@ for (const year of years) {
     year,
     cfg,
     result,
+    debts,
     valued,
     indicators,
     provisional,
@@ -158,6 +168,9 @@ for (const year of years) {
     validatorDeposits: result.validatorDeposits,
     validators: cfg.validators ?? [],
     stakedEthQty: valued.find((h) => h.symbol === "ETH" && h.depositedQty > 0)?.depositedQty ?? 0,
+    debtsCHF: sum(debts, (d) => d.value),
+    debts: debts.map((d) => ({ symbol: d.symbol, underlying: d.underlying, qty: d.qty, price: d.price, value: d.value })),
+    borrowedInYearCHF: result.trading.borrowed,
     chartWealthCHF: values.some((v) => v.closingValue) ? sum(values, (v) => v.closingValue?.value) : null,
     openingValueCHF: openingKnown ? sum(values, (v) => v.openingValue?.value) : null,
     incomeCHF: result.incomeTotal,
@@ -173,6 +186,7 @@ for (const year of years) {
     traderIndicators: indicators,
     reviewItems: review.length,
     reviewValueCHF: sum(review, (r) => r.value),
+    review: [...review].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).map((r) => ({ time: r.time, wallet: r.wallet, chain: r.chain, category: r.category, assets: r.assets, value: r.value, counterparty: r.counterparty, hash: r.hash })),
     topReview: [...review].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).slice(0, 8).map((r) => ({ time: r.time, wallet: r.wallet, chain: r.chain, category: r.category, assets: r.assets, value: r.value })),
     topHoldings: valued.filter((h) => h.value != null).slice(0, 12).map((h) => ({ symbol: h.symbol, name: h.name, qty: h.qty, price: h.price, value: h.value, source: h.source, estimated: h.estimated })),
     holdingsCount: valued.filter((h) => (h.value ?? 0) >= 1).length,

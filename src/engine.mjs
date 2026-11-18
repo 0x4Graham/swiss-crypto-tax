@@ -35,6 +35,8 @@ export const CATEGORY = {
   receive_external: "Received from external address",
   send_external: "Sent to external address",
   staking_deposit: "ETH validator deposit (beacon chain)",
+  borrow: "Loan drawn from a lending protocol",
+  repay: "Loan repaid to a lending protocol",
   defi_deposit: "DeFi deposit",
   defi_withdraw: "DeFi withdrawal",
   mint: "Mint",
@@ -52,6 +54,8 @@ const EXCHANGE_APPS = /coinbase|gate\.io|binance|kraken|okx|bybit|kucoin|bitstam
 const BRIDGE_APPS = /relay|stargate|li\.fi|lifi|mayan|across|hop|synapse|debridge|orbiter|wormhole|layerzero|socket|bungee|squid|cctp|bridge/i;
 /** Ethereum beacon chain deposit contract: 32 ETH sent here funds a validator. */
 const BEACON_DEPOSIT = "0x00000000219ab540356cbb839cbe05303d7705fa";
+/** Aave-style debt tokens: minted to the borrower when a loan is drawn, burned on repayment. */
+export const DEBT_TOKEN = /^(variable|stable)Debt/i;
 const MAJOR_ASSETS = /^(W?ETH|USDC(\.e)?|USDT0?|DAI|EURe|W?XDAI|W?SOL|(w?st|cb|r|e|we)ETH|(W|cb|t)BTC|sDAI|GHO|AUSD|W?MON|POL|W?MATIC|USDS|LUSD|FRAX|USDe)$/i;
 const BORROW_APPS = /aave|compound|morpho|spark|euler|maker|sky|liquity|venus|radiant|fluid|kamino|marginfi/i;
 
@@ -252,6 +256,8 @@ function categorize(tx) {
   if (!tx.transfers.length) return "fee_only";
   if (tx.transfers.every((t) => t.internal)) return "internal";
   if (tx.transfers.some((t) => t.dir === "out" && t.recipient === BEACON_DEPOSIT)) return "staking_deposit";
+  const debt = tx.transfers.find((t) => DEBT_TOKEN.test(t.symbol));
+  if (debt) return debt.dir === "in" ? "borrow" : "repay";
   const ins = tx.transfers.some((t) => t.dir === "in" && !t.internal);
   const outs = tx.transfers.some((t) => t.dir === "out" && !t.internal);
   switch (tx.op) {
@@ -389,7 +395,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
   const realized = [];
   const review = [];
   const fees = { year: 0, count: 0 };
-  const trading = { purchases: 0, sales: 0, trades: 0, derivativeApps: new Set(), borrowApps: new Set() };
+  const trading = { purchases: 0, sales: 0, trades: 0, borrowed: 0, derivativeApps: new Set(), borrowApps: new Set() };
   const inYear = (tx) => tx.time >= startMs && tx.time <= endMs;
 
   for (const tx of txs) {
@@ -432,7 +438,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
 
     for (const t of outs) {
       const a = assetOf(t);
-      if (t.price != null) a.lastPrice = t.price;
+      if (t.price > 0) a.lastPrice = t.price;
       move(a, tx.wallet, -t.qty);
       if (t.internal) continue;
       const { cost, shortQty, uncovered } = consume(a, t.qty);
@@ -461,11 +467,13 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
 
     for (const t of ins) {
       const a = assetOf(t);
-      if (t.price != null) a.lastPrice = t.price;
+      if (t.price > 0) a.lastPrice = t.price;
       move(a, tx.wallet, t.qty);
       if (t.internal || noLot) continue;
       // acquisition cost: CHF value at receipt; for a trade with no priced leg use the other side
       const value = t.value ?? (isTrade && ins.length === 1 ? outValue || null : null);
+      // no market price for this token: a swap still tells what it was worth
+      if (!(t.price > 0) && isTrade && value > 0 && t.qty > 0) a.lastPrice = value / t.qty;
       a.lots.push({ qty: t.qty, unitCost: t.qty > 0 && value != null ? value / t.qty : 0, time: tx.time });
       if (isTrade && yr) trading.purchases += value ?? 0;
       const ruleMiss = tx.incomeSymbol && t.symbol.toUpperCase() !== tx.incomeSymbol;
@@ -491,6 +499,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
     if (isTrade) trading.trades++;
     if (tx.app && DERIVATIVE_APPS.test(tx.app)) trading.derivativeApps.add(tx.app);
     if (tx.app && BORROW_APPS.test(tx.app)) trading.borrowApps.add(tx.app);
+    if (tx.category === "borrow") trading.borrowed += inValue;
     if (["receive_external", "send_external", "prediction_market", "receive_self"].includes(tx.category) && !tx.matchedDeposit) {
       const value = tx.category === "send_external" ? outValue : inValue || outValue;
       review.push({
@@ -544,8 +553,18 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
   // --- year-end balances ---
   const holdings = [];
   const anomalies = [];
+  const debts = [];
   for (const a of assets.values()) {
     if (!a.fid) continue;
+    if (DEBT_TOKEN.test(a.symbol)) {
+      // what is still owed: debt tokens received minus debt tokens burned (interest accrues on top)
+      const byWallet = [...a.byWallet].filter(([, q]) => q > 1e-9);
+      const qty = sum(byWallet, ([, q]) => q);
+      const underlying = a.symbol.replace(DEBT_TOKEN, "").replace(/^(Eth|Arb|Opt|Pol|Base|Gno|Ava|Scr|Lin)(?=[A-Z])/, "");
+      const base = [...assets.values()].filter((x) => !DEBT_TOKEN.test(x.symbol) && [underlying, underlying.replace(/^W(?=ETH|BTC)/, "")].includes(x.symbol)).sort((x, y) => y.lots.length - x.lots.length)[0];
+      if (qty > 1e-9) debts.push({ symbol: a.symbol, underlying, underlyingFid: base?.fid ?? null, lastPrice: base?.lastPrice ?? null, qty, byWallet });
+      continue;
+    }
     const byWallet = [...a.byWallet].filter(([, q]) => Math.abs(q) > 1e-9);
     // Amounts parked in a protocol or validator are still owned. Withdrawals
     // that arrive without a transaction (validator exits and rewards) show up
@@ -582,6 +601,13 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
     txs,
     yearTxs: txs.filter(inYear),
     holdings,
+    debts,
+    fidBySymbol: new Map(
+      [...assets.values()]
+        .filter((a) => a.fid && a.lastPrice > 0)
+        .sort((a, b) => a.lots.length - b.lots.length)
+        .map((a) => [a.symbol, a.fid]),
+    ),
     anomalies,
     income,
     incomeTotal: sum(income, (i) => i.value),
@@ -611,7 +637,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
  * someone a professional trader — the tax office then looks at the whole
  * picture. These are indicators for the user and their advisor, not a ruling.
  */
-export function traderIndicators({ trading, realizedTotal, openingValue, netIncomeCHF, hasLoansToday }) {
+export function traderIndicators({ trading, realizedTotal, openingValue, netIncomeCHF, hasLoansToday, debtsOpen = false }) {
   const status = (ok) => (ok == null ? "unknown" : ok ? "met" : "not met");
   const ratio = openingValue > 0 ? trading.turnover / openingValue : null;
   return [
@@ -641,9 +667,11 @@ export function traderIndicators({ trading, realizedTotal, openingValue, netInco
     },
     {
       criterion: "Investments are not debt-financed",
-      status: status(trading.borrowApps.length || hasLoansToday ? null : true),
+      status: status(trading.borrowed > 0 || debtsOpen ? false : trading.borrowApps.length || hasLoansToday ? null : true),
       detail:
-        trading.borrowApps.length || hasLoansToday
+        trading.borrowed > 0 || debtsOpen
+          ? `Loans drawn from lending protocols in the year: CHF ${trading.borrowed.toFixed(0)}${debtsOpen ? "; debt still open at year end" : ""}. The criterion is still met if taxable investment income exceeds the interest paid.`
+          : trading.borrowApps.length || hasLoansToday
           ? `Lending protocols used (${trading.borrowApps.join(", ") || "open loan position today"}). Check whether you borrowed; supplying only is fine.`
           : "No lending-protocol activity or open loans detected.",
     },
