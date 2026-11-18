@@ -5,7 +5,8 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { demoData, demoPrices, demoWallets } from "./demo.mjs";
 import { runEngine, traderIndicators } from "./engine.mjs";
-import { fetchPriceAt, fetchWallet } from "./fetch.mjs";
+import { fetchPriceAt, fetchWallet, fetchWalletValues } from "./fetch.mjs";
+import { buildOverviewHtml } from "./overview.mjs";
 import { buildCsvs, buildHtml } from "./report.mjs";
 import { fmtCHF, normAddr, sum, yearBounds } from "./util.mjs";
 import { valueHoldings } from "./valuation.mjs";
@@ -23,9 +24,9 @@ const { values: args } = parseArgs({
 });
 
 if (args.help) {
-  console.log(`Usage: node src/cli.mjs [--year 2025] [--config tasx.config.json] [--out out] [--refresh] [--demo]
+  console.log(`Usage: node src/cli.mjs [--year 2025 | --year 2023,2024,2025] [--config tasx.config.json] [--out out] [--refresh] [--demo]
 
-  --year     Tax year (default: taxYear in the config, else last completed year)
+  --year     Tax year, or a comma-separated list (default: taxYears / taxYear in the config, else last completed year)
   --refresh  Ignore the on-disk API cache
   --demo     Build the report from built-in sample data (no API key, no network)`);
   process.exit(0);
@@ -37,92 +38,137 @@ const now = Date.now();
 const cfg = args.demo
   ? { taxYear: 2025, canton: "ZG", netIncomeCHF: 120000, wallets: demoWallets, notCovered: [], overrides: {} }
   : JSON.parse(await readFile(args.config, "utf8"));
-const year = Number(args.year ?? cfg.taxYear ?? new Date(now).getUTCFullYear() - 1);
-if (!Number.isInteger(year) || year < 2015) throw new Error(`Invalid tax year: ${year}`);
+const years = (args.year ? args.year.split(",") : cfg.taxYears ?? [cfg.taxYear ?? new Date(now).getUTCFullYear() - 1])
+  .map(Number)
+  .sort((a, b) => a - b);
+if (years.some((y) => !Number.isInteger(y) || y < 2015)) throw new Error(`Invalid tax year in: ${years}`);
 if (!cfg.wallets?.length) throw new Error(`No wallets listed in ${args.config}`);
-const { startMs, endMs } = yearBounds(year);
-const provisional = !args.demo && endMs > now;
+const lastEndMs = yearBounds(years.at(-1)).endMs;
 
+// --- history: fetched once, shared by every year ---
 let walletData;
-let priceAt;
 let client;
 if (args.demo) {
   walletData = demoData();
-  priceAt = async (h) => (demoPrices[h.fid] != null ? { value: demoPrices[h.fid], tsMs: endMs } : null);
 } else {
   if (existsSync(".env")) process.loadEnvFile(".env");
   client = new Zerion({ apiKey: process.env.ZERION_API_KEY, refresh: args.refresh, log });
   walletData = [];
   for (const [i, wallet] of cfg.wallets.entries()) {
-    log(`[${i + 1}/${cfg.wallets.length}] ${wallet.label}`);
-    const w = await fetchWallet(client, wallet, { startMs, endMs, now, log: () => {} });
-    log(`  ${w.transactions.length} transactions${w.errors.length ? ` · ${w.errors.join(" · ")}` : ""}`);
+    const w = await fetchWallet(client, wallet, { endMs: lastEndMs, now });
+    log(`[${i + 1}/${cfg.wallets.length}] ${wallet.label}: ${w.transactions.length} transactions${w.errors.length ? ` · ${w.errors.join(" · ")}` : ""}`);
     walletData.push(w);
-    if (w.errors.some((e) => /quota exhausted|Zerion API 401/.test(e))) {
-      throw new Error(`Stopping: ${w.errors[0]}`);
-    }
+    if (w.errors.some((e) => /quota exhausted|Zerion API 401/.test(e))) throw new Error(`Stopping: ${w.errors[0]}`);
   }
-  const valuationTs = Math.min(endMs, now);
-  priceAt = (h) => fetchPriceAt(client, h.fid, valuationTs, now);
 }
 
-const result = runEngine(walletData, { startMs, endMs, overrides: cfg.overrides });
-log(`Valuing ${result.holdings.length} assets at year end…`);
-const valued = await valueHoldings(result.holdings, { priceAt, overrides: cfg.overrides?.prices });
-
-const openingKnown = walletData.some((w) => w.openingValue != null);
-const indicators = traderIndicators({
-  trading: result.trading,
-  realizedTotal: result.realizedTotal,
-  openingValue: openingKnown ? sum(walletData, (w) => w.openingValue?.value) : null,
-  netIncomeCHF: cfg.netIncomeCHF,
-  hasLoansToday: walletData.some((w) => w.positions.some((p) => p.attributes?.position_type === "loan")),
-});
-
 const labels = new Map(cfg.wallets.map((w) => [normAddr(w.address), w.label]));
-const data = {
-  year,
-  cfg,
-  result,
-  valued,
-  indicators,
-  provisional,
-  demo: args.demo,
-  generatedAt: now,
-  reviewThreshold: cfg.reviewThresholdCHF ?? 100,
-  labelOf: (addr) => labels.get(addr) ?? addr,
-  wallets: walletData.map((w) => ({
-    ...w,
-    rebuiltValue: sum(valued, (h) => (h.price ?? 0) * (h.byWallet.find(([a]) => a === normAddr(w.wallet.address))?.[1] ?? 0)),
-    yearTxCount: result.yearTxs.filter((tx) => tx.wallet === normAddr(w.wallet.address)).length,
-  })),
-};
+const summaries = [];
 
-const outDir = path.join(args.out, args.demo ? "demo" : String(year));
-await mkdir(outDir, { recursive: true });
-await writeFile(path.join(outDir, "report.html"), buildHtml(data));
-for (const [name, body] of Object.entries(buildCsvs(data))) await writeFile(path.join(outDir, name), body);
-const summary = {
-  taxYear: year,
-  provisional,
-  wealthCHF: sum(valued, (h) => h.value),
-  incomeCHF: result.incomeTotal,
-  incomeProbableCHF: result.incomeProbable,
-  priceFixes: result.priceFixes,
-  realizedGainsCHF: result.realizedTotal,
-  feesCHF: result.fees.year,
-  turnoverCHF: result.trading.turnover,
-  traderIndicators: indicators,
-  reviewItems: result.review.length,
-  estimatedPrices: valued.filter((h) => h.estimated).map((h) => h.symbol),
-  walletsWithErrors: walletData.filter((w) => w.errors.length).map((w) => ({ label: w.wallet.label, errors: w.errors })),
-};
-await writeFile(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+for (const year of years) {
+  const { startMs, endMs } = yearBounds(year);
+  const provisional = !args.demo && endMs > now;
+  const valuationTs = Math.min(endMs, now);
 
-console.log(`
+  const values = [];
+  for (const w of walletData) {
+    values.push(args.demo ? { openingValue: w.openingValue, closingValue: w.closingValue, errors: [] } : w.transactions.length ? await fetchWalletValues(client, w.wallet, { startMs, endMs, now }) : { openingValue: null, closingValue: null, errors: [] });
+  }
+  const priceAt = args.demo
+    ? async (h) => (demoPrices[h.fid] != null ? { value: demoPrices[h.fid], tsMs: endMs } : null)
+    : (h) => fetchPriceAt(client, h.fid, valuationTs, now);
+
+  const result = runEngine(walletData, { startMs, endMs, overrides: cfg.overrides, incomeRules: cfg.incomeRules, validators: cfg.validators });
+  log(`${year}: valuing ${result.holdings.length} assets at year end…`);
+  const valued = await valueHoldings(result.holdings, { priceAt, overrides: cfg.overrides?.pricesByYear?.[year] ?? (years.length === 1 ? cfg.overrides?.prices : undefined) });
+
+  const openingKnown = values.some((v) => v.openingValue != null);
+  const indicators = traderIndicators({
+    trading: result.trading,
+    realizedTotal: result.realizedTotal,
+    openingValue: openingKnown ? sum(values, (v) => v.openingValue?.value) : null,
+    netIncomeCHF: cfg.netIncomeByYear?.[year] ?? cfg.netIncomeCHF,
+    hasLoansToday: walletData.some((w) => w.positions.some((p) => p.attributes?.position_type === "loan")),
+  });
+
+  const wallets = walletData.map((w, i) => {
+    const addr = normAddr(w.wallet.address);
+    return {
+      ...w,
+      ...values[i],
+      errors: [...w.errors, ...values[i].errors],
+      yearTxCount: result.yearTxs.filter((tx) => tx.wallet === addr).length,
+      rebuiltValue: sum(valued, (h) => (h.price ?? 0) * (h.byWallet.find(([a]) => a === addr)?.[1] ?? 0)),
+    };
+  });
+  const data = {
+    year,
+    cfg,
+    result,
+    valued,
+    indicators,
+    provisional,
+    demo: args.demo,
+    generatedAt: now,
+    reviewThreshold: cfg.reviewThresholdCHF ?? 100,
+    labelOf: (addr) => labels.get(addr) ?? addr,
+    wallets,
+  };
+
+  const outDir = path.join(args.out, args.demo ? "demo" : String(year));
+  await mkdir(outDir, { recursive: true });
+  await writeFile(path.join(outDir, "report.html"), buildHtml(data));
+  for (const [name, body] of Object.entries(buildCsvs(data))) await writeFile(path.join(outDir, name), body);
+
+  const review = result.review.filter((r) => (r.value ?? 0) >= data.reviewThreshold);
+  const summary = {
+    taxYear: year,
+    provisional,
+    wealthCHF: sum(valued, (h) => h.value),
+    inDefiCHF: sum(valued, (h) => (h.price ?? 0) * (h.depositedQty ?? 0)),
+    validatorDeposits: result.validatorDeposits,
+    validators: cfg.validators ?? [],
+    stakedEthQty: valued.find((h) => h.symbol === "ETH" && h.depositedQty > 0)?.depositedQty ?? 0,
+    chartWealthCHF: values.some((v) => v.closingValue) ? sum(values, (v) => v.closingValue?.value) : null,
+    openingValueCHF: openingKnown ? sum(values, (v) => v.openingValue?.value) : null,
+    incomeCHF: result.incomeTotal,
+    incomeByBasis: result.incomeByBasis,
+    incomeRows: result.income.length,
+    realizedGainsCHF: result.realizedTotal,
+    realizedWithoutBasis: result.realizedIncomplete,
+    swaps: result.trading.trades,
+    feesCHF: result.fees.year,
+    turnoverCHF: result.trading.turnover,
+    shortHoldingShare: result.trading.shortHoldingShare,
+    transactions: result.yearTxs.length,
+    traderIndicators: indicators,
+    reviewItems: review.length,
+    reviewValueCHF: sum(review, (r) => r.value),
+    topReview: [...review].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).slice(0, 8).map((r) => ({ time: r.time, wallet: r.wallet, chain: r.chain, category: r.category, assets: r.assets, value: r.value })),
+    topHoldings: valued.filter((h) => h.value != null).slice(0, 12).map((h) => ({ symbol: h.symbol, name: h.name, qty: h.qty, price: h.price, value: h.value, source: h.source, estimated: h.estimated })),
+    holdingsCount: valued.filter((h) => (h.value ?? 0) >= 1).length,
+    topIncome: [...result.income].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).slice(0, 10).map((r) => ({ time: r.time, wallet: r.wallet, symbol: r.symbol, qty: r.qty, value: r.value, basis: r.basis, app: r.app })),
+    estimatedPrices: valued.filter((h) => h.estimated).map((h) => h.symbol),
+    estimatedValueCHF: sum(valued.filter((h) => h.estimated), (h) => h.value),
+    priceFixes: result.priceFixes.filter((f) => f.time >= startMs && f.time <= endMs),
+    negativeBalances: result.anomalies.length,
+    walletsWithErrors: wallets.filter((w) => w.errors.length).map((w) => ({ label: w.wallet.label, errors: w.errors })),
+  };
+  await writeFile(path.join(outDir, "summary.json"), JSON.stringify(summary, null, 2));
+  summaries.push(summary);
+
+  console.log(`
 Tax year ${year}${provisional ? " (provisional)" : ""}
   Taxable wealth 31.12.   CHF ${fmtCHF(summary.wealthCHF)}
   Taxable income          CHF ${fmtCHF(summary.incomeCHF)}
   Realised gains (info)   CHF ${fmtCHF(summary.realizedGainsCHF)}
   Items to review         ${summary.reviewItems}
-  Report                  ${path.join(outDir, "report.html")}${client ? `\n  API requests            ${client.stats.requests} (+${client.stats.cacheHits} from cache)` : ""}`);
+  Report                  ${path.join(outDir, "report.html")}`);
+}
+
+if (summaries.length > 1) {
+  const file = path.join(args.out, "overview.html");
+  await writeFile(file, buildOverviewHtml({ summaries, cfg, generatedAt: now, walletCount: cfg.wallets.length }));
+  console.log(`\nMulti-year overview       ${file}`);
+}
+if (client) console.log(`API requests              ${client.stats.requests} (+${client.stats.cacheHits} from cache)`);

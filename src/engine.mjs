@@ -25,12 +25,14 @@ export const CATEGORY = {
   exchange_deposit: "Deposit to exchange",
   bridge_in: "Bridge / cross-chain receipt",
   bridge_out: "Bridge / cross-chain send",
+  receive_self: "Self-initiated receipt of a major asset (withdrawal or reward?)",
   not_income: "Receipt, not income (manual override)",
   trade: "Trade (swap)",
   internal: "Internal transfer between own wallets",
   bridge: "Bridge between own wallets (matched)",
   receive_external: "Received from external address",
   send_external: "Sent to external address",
+  staking_deposit: "ETH validator deposit (beacon chain)",
   defi_deposit: "DeFi deposit",
   defi_withdraw: "DeFi withdrawal",
   mint: "Mint",
@@ -46,6 +48,9 @@ export const CATEGORY = {
 const DERIVATIVE_APPS = /hyperliquid|gmx|dydx|synthetix|kwenta|perp|vertex|aevo|lyra|derive|drift|jupiter perps|opyn|ribbon|polymarket/i;
 const EXCHANGE_APPS = /coinbase|gate\.io|binance|kraken|okx|bybit|kucoin|bitstamp|bitfinex|htx|crypto\.com|swissborg|sygnum|bitpanda|luno/i;
 const BRIDGE_APPS = /relay|stargate|li\.fi|lifi|mayan|across|hop|synapse|debridge|orbiter|wormhole|layerzero|socket|bungee|squid|cctp|bridge/i;
+/** Ethereum beacon chain deposit contract: 32 ETH sent here funds a validator. */
+const BEACON_DEPOSIT = "0x00000000219ab540356cbb839cbe05303d7705fa";
+const MAJOR_ASSETS = /^(W?ETH|USDC(\.e)?|USDT0?|DAI|EURe|W?XDAI|W?SOL|(w?st|cb|r|e|we)ETH|(W|cb|t)BTC|sDAI|GHO|AUSD|W?MON|POL|W?MATIC|USDS|LUSD|FRAX|USDe)$/i;
 const BORROW_APPS = /aave|compound|morpho|spark|euler|maker|sky|liquity|venus|radiant|fluid|kamino|marginfi/i;
 
 /** Flatten a Zerion transaction into the shape the engine works on. */
@@ -173,6 +178,7 @@ function categorize(tx) {
   if (tx.status !== "confirmed") return "failed";
   if (!tx.transfers.length) return "fee_only";
   if (tx.transfers.every((t) => t.internal)) return "internal";
+  if (tx.transfers.some((t) => t.dir === "out" && t.recipient === BEACON_DEPOSIT)) return "staking_deposit";
   const ins = tx.transfers.some((t) => t.dir === "in" && !t.internal);
   const outs = tx.transfers.some((t) => t.dir === "out" && !t.internal);
   switch (tx.op) {
@@ -185,7 +191,11 @@ function categorize(tx) {
       if (BRIDGE_APPS.test(tx.app)) return "bridge_in";
       // The wallet called a contract and only got tokens back: a reward or
       // airdrop claim in most cases (Zerion rarely labels these `claim`).
-      return tx.selfInitiated ? "claim_like" : "receive_external";
+      if (!tx.selfInitiated) return "receive_external";
+      if (BORROW_APPS.test(tx.app)) return "defi_withdraw";
+      // ETH, stablecoins and the like coming back are more often an undecoded
+      // withdrawal than a reward, so they go to review instead of income.
+      return tx.transfers.every((t) => t.dir !== "in" || MAJOR_ASSETS.test(t.symbol)) ? "receive_self" : "claim_like";
     case "send":
       if (EXCHANGE_APPS.test(tx.app)) return "exchange_deposit";
       if (BRIDGE_APPS.test(tx.app)) return "bridge_out";
@@ -209,7 +219,7 @@ function categorize(tx) {
  * @param walletData  [{ wallet, transactions }] raw Zerion transactions per wallet
  * @param opts        { startMs, endMs, overrides }
  */
-export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
+export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRules = [], validators = [] }) {
   const own = new Set(walletData.map((w) => normAddr(w.wallet.address)));
   const txs = walletData
     .flatMap((w) => w.transactions.map((tx) => normalizeTx(tx, w.wallet)))
@@ -226,6 +236,17 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
   matchBridges(txs);
   for (const tx of txs) {
     tx.category ??= categorize(tx);
+    // Standing rules from the config, e.g. "this token arriving in this wallet is vested pay".
+    const rule = incomeRules.find(
+      (r) =>
+        normAddr(r.wallet) === tx.wallet &&
+        tx.transfers.some((t) => t.dir === "in" && !t.internal && t.symbol.toUpperCase() === String(r.symbol).toUpperCase()),
+    );
+    if (rule && tx.status === "confirmed") {
+      tx.category = "income";
+      tx.incomeLabel = rule.label ?? "rule";
+      tx.incomeSymbol = String(rule.symbol).toUpperCase();
+    }
     const forced = overrides.transactions?.[tx.hash];
     if (forced && CATEGORY[forced]) {
       tx.category = forced;
@@ -261,6 +282,30 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
     return { cost, shortQty, uncovered };
   };
 
+  // Underlying left in a protocol by a deposit that returned no receipt token.
+  const deposited = new Map(); // `${wallet}|${fid}` -> qty
+  const depKey = (tx, t) => `${tx.wallet}|${t.fid}`;
+
+  const validatorDeposits = [];
+  // Validator exits are credited by the protocol without a transaction, so
+  // they come from the config (looked up on a beacon chain explorer).
+  const tracked = new Set(walletData.filter((w) => w.transactions.length).map((w) => normAddr(w.wallet.address)));
+  const exits = validators
+    .filter((v) => v.exitDate)
+    .map((v) => ({ ...v, time: Date.parse(v.exitDate), done: false }))
+    .sort((a, b) => a.time - b.time);
+  const applyExits = (upTo) => {
+    for (const v of exits) {
+      if (v.done || v.time > upTo) continue;
+      v.done = true;
+      const dep = `${normAddr(v.depositWallet)}|eth`;
+      deposited.set(dep, Math.max((deposited.get(dep) ?? 0) - (v.principalEth ?? 32), 0));
+      // Principal and skimmed rewards land in the withdrawal wallet unseen. If
+      // that wallet is not tracked, its later forwarding shows up as a receipt.
+      const to = normAddr(v.withdrawalWallet);
+      if (tracked.has(to) && assets.has("eth")) move(assets.get("eth"), to, (v.principalEth ?? 32) + (v.rewardsEth ?? 0));
+    }
+  };
   const income = [];
   const realized = [];
   const review = [];
@@ -269,6 +314,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
   const inYear = (tx) => tx.time >= startMs && tx.time <= endMs;
 
   for (const tx of txs) {
+    applyExits(tx.time);
     consume.now = tx.time;
     const yr = inYear(tx);
 
@@ -289,6 +335,20 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
     const outValue = sum(outs, (t) => t.value);
     const inValue = sum(ins, (t) => t.value);
     const isTrade = tx.category === "trade";
+
+    if (tx.category === "staking_deposit") {
+      for (const t of outs) validatorDeposits.push({ time: tx.time, wallet: tx.walletLabel, qty: t.qty, value: t.value });
+    }
+    if (["defi_deposit", "staking_deposit"].includes(tx.category) && !ins.length) {
+      for (const t of outs) if (!t.internal) deposited.set(depKey(tx, t), (deposited.get(depKey(tx, t)) ?? 0) + t.qty);
+    } else if (["defi_withdraw", "receive_self"].includes(tx.category) && !outs.length) {
+      for (const t of ins) {
+        const have = deposited.get(depKey(tx, t)) ?? 0;
+        const back = Math.min(have, t.qty);
+        if (back > 0) deposited.set(depKey(tx, t), have - back);
+        if (tx.category === "receive_self" && back >= t.qty * 0.5) tx.matchedDeposit = true;
+      }
+    }
 
     for (const t of outs) {
       const a = assetOf(t);
@@ -328,7 +388,8 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
       const value = t.value ?? (isTrade && ins.length === 1 ? outValue || null : null);
       a.lots.push({ qty: t.qty, unitCost: t.qty > 0 && value != null ? value / t.qty : 0, time: tx.time });
       if (isTrade && yr) trading.purchases += value ?? 0;
-      if ((tx.category === "income" || tx.category === "claim_like") && yr) {
+      const ruleMiss = tx.incomeSymbol && t.symbol.toUpperCase() !== tx.incomeSymbol;
+      if ((tx.category === "income" || tx.category === "claim_like") && yr && !ruleMiss) {
         income.push({
           time: tx.time,
           wallet: tx.walletLabel,
@@ -340,7 +401,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
           qty: t.qty,
           value: t.value,
           unpriced: t.value == null,
-          basis: tx.category === "income" ? "confirmed" : "probable",
+          basis: tx.incomeLabel ?? (tx.category === "income" ? "confirmed" : "probable"),
           priceFixed: !!t.priceFixed,
         });
       }
@@ -350,7 +411,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
     if (isTrade) trading.trades++;
     if (tx.app && DERIVATIVE_APPS.test(tx.app)) trading.derivativeApps.add(tx.app);
     if (tx.app && BORROW_APPS.test(tx.app)) trading.borrowApps.add(tx.app);
-    if (["receive_external", "send_external", "prediction_market"].includes(tx.category)) {
+    if (["receive_external", "send_external", "prediction_market", "receive_self"].includes(tx.category) && !tx.matchedDeposit) {
       const value = tx.category === "send_external" ? outValue : inValue || outValue;
       review.push({
         time: tx.time,
@@ -366,14 +427,59 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
     }
   }
 
+  applyExits(endMs);
+
+  // Consensus rewards: the explorer's total, spread evenly over the active
+  // period and valued at the median ETH price seen in that part of the year.
+  const DAY = DAY_MS;
+  for (const v of validators) {
+    if (!v.rewardsEth || !v.activeFrom) continue;
+    const from = Date.parse(v.activeFrom);
+    const to = Date.parse(v.activeTo ?? v.exitDate ?? new Date(endMs).toISOString());
+    const a = Math.max(from, startMs);
+    const b = Math.min(to, endMs);
+    if (b <= a || to <= from) continue;
+    const qty = (v.rewardsEth * (b - a)) / (to - from);
+    const prices = txs
+      .filter((t) => t.time >= a - 15 * DAY && t.time <= b + 15 * DAY)
+      .flatMap((t) => t.transfers.filter((x) => x.fid === "eth" && x.price > 0).map((x) => x.price))
+      .sort((x, y) => x - y);
+    const price = prices.length ? prices[Math.floor(prices.length / 2)] : null;
+    income.push({
+      time: b,
+      wallet: v.label ?? "validator",
+      chain: "beacon",
+      hash: "",
+      app: "Ethereum staking",
+      symbol: "ETH",
+      fid: "eth",
+      qty,
+      value: price != null ? qty * price : null,
+      unpriced: price == null,
+      basis: "validator rewards (est.)",
+      priceFixed: false,
+    });
+  }
+
   // --- year-end balances ---
   const holdings = [];
   const anomalies = [];
   for (const a of assets.values()) {
     if (!a.fid) continue;
     const byWallet = [...a.byWallet].filter(([, q]) => Math.abs(q) > 1e-9);
-    const negative = byWallet.filter(([, q]) => q < 0);
-    for (const [w, q] of negative) anomalies.push({ symbol: a.symbol, fid: a.fid, wallet: w, qty: q });
+    // Amounts parked in a protocol or validator are still owned. Withdrawals
+    // that arrive without a transaction (validator exits and rewards) show up
+    // as a negative wallet balance, so the two are netted per wallet.
+    let depositedQty = 0;
+    for (const [k, q] of deposited) {
+      if (q <= 1e-9 || !k.endsWith(`|${a.fid}`)) continue;
+      const w = k.slice(0, k.lastIndexOf("|"));
+      const row = byWallet.find((r) => r[0] === w) ?? byWallet[byWallet.push([w, 0]) - 1];
+      const before = Math.max(row[1], 0);
+      row[1] += q;
+      depositedQty += Math.max(row[1], 0) - before;
+    }
+    for (const [w, q] of byWallet) if (q < -1e-9) anomalies.push({ symbol: a.symbol, fid: a.fid, wallet: w, qty: q });
     const qty = sum(byWallet, ([, q]) => Math.max(q, 0));
     if (qty <= 1e-9) continue;
     holdings.push({
@@ -381,9 +487,10 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
       symbol: a.symbol,
       name: a.name,
       qty,
+      depositedQty,
       lastPrice: a.lastPrice,
       costBasis: sum(a.lots, (l) => l.qty * l.unitCost),
-      byWallet: byWallet.filter(([, q]) => q > 0),
+      byWallet: byWallet.filter(([, q]) => q > 1e-9),
     });
   }
 
@@ -399,7 +506,10 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
     income,
     incomeTotal: sum(income, (i) => i.value),
     incomeProbable: sum(income.filter((i) => i.basis === "probable"), (i) => i.value),
+    incomeByBasis: income.reduce((m, i) => ((m[i.basis] = (m[i.basis] ?? 0) + (i.value ?? 0)), m), {}),
     priceFixes,
+    validatorDeposits,
+    validatorsResolved: validators.length > 0,
     realized,
     realizedTotal: sum(gainsKnown, (r) => r.gain),
     realizedIncomplete: realized.length - gainsKnown.length,

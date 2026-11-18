@@ -18,9 +18,11 @@ test("tax year runs on Zurich time", () => {
 
 test("year-end balances are rebuilt from history, net of fees", () => {
   const r = run();
-  // ETH: 10 bought, 2 swapped, 2 deposited to Lido, minus gas on every tx the wallets sent
+  // ETH: 10 bought, 2 swapped, minus gas on every tx the wallets sent.
+  // The 2 ETH deposited to Lido returned no receipt token, so they stay on the books as "in DeFi".
   const paidFees = 0.0004 * (8 + 3); // Main: 8 fee-paying txs (incl. failed + approve), DeFi: 3
-  close(qty(r, "eth"), 10 - 2 - 2 - paidFees);
+  close(qty(r, "eth"), 10 - 2 - paidFees);
+  close(r.holdings.find((h) => h.fid === "eth").depositedQty, 2);
   close(qty(r, "usdc"), 20000 + 5450 + 610 - 2000 - 3000 + 2997 + 1200);
   close(qty(r, "ldo"), 550);
   assert.equal(qty(r, "arb"), 0);

@@ -75,7 +75,7 @@ export function buildHtml(d) {
 
 <div class="kpis">
   <div class="kpi"><span>Taxable wealth, 31.12.${year}</span><b>${fmtCHF(wealth)}</b><em>${valued.length} assets${estimated.length ? ` · ${estimated.length} estimated` : ""}</em></div>
-  <div class="kpi"><span>Probable taxable income ${year}</span><b>${fmtCHF(result.incomeTotal)}</b><em>${result.income.length} reward / airdrop receipts${result.incomeProbable ? " · confirm each" : ""}</em></div>
+  <div class="kpi"><span>Taxable income ${year}</span><b>${fmtCHF(result.incomeTotal)}</b><em>${Object.entries(result.incomeByBasis).map(([k, v]) => `${esc(k)} ${fmtCHF(v, 0)}`).join(" · ") || "none found"}</em></div>
   <div class="kpi"><span>Realised gains (tax-free)</span><b>${fmtCHF(result.realizedTotal)}</b><em>${result.trading.trades} swaps · FIFO${result.realizedIncomplete ? ` · ${result.realizedIncomplete} without full cost basis` : ""}</em></div>
   <div class="kpi"><span>Network fees paid</span><b>${fmtCHF(result.fees.year)}</b><em>${result.fees.count} transactions · not deductible</em></div>
 </div>
@@ -88,7 +88,7 @@ ${d.provisional ? `<div class="note">The tax year has not ended. Balances and pr
 ${table(
   [
     { h: "Asset", f: (h) => `<b>${esc(h.symbol)}</b> <span class="meta">${esc(h.name)}</span>` },
-    { h: "Quantity", n: 1, f: (h) => fmtQty(h.qty) },
+    { h: "Quantity", n: 1, f: (h) => fmtQty(h.qty) + (h.depositedQty > 0 ? `<br><span class="meta">${fmtQty(h.depositedQty)} in DeFi</span>` : "") },
     { h: "Price CHF", n: 1, f: (h) => fmtCHF(h.price, h.price != null && h.price < 1 ? 6 : 2) },
     { h: "Value CHF", n: 1, f: (h) => fmtCHF(h.value) },
     { h: "Price source", f: (h) => `<span class="${h.estimated ? "unknown" : ""}">${esc(h.source)}</span>` },
@@ -105,6 +105,7 @@ ${
 
 <h2>2. Income tax <small>rewards and airdrops received in ${year}</small></h2>
 <p class="lead">Rewards and airdrops valued in CHF at the moment of receipt; declare the total as income from movable assets (Ertrag aus beweglichem Vermögen). “Probable” rows are transactions your wallet sent that returned tokens and took nothing: usually a claim, sometimes a withdrawal Zerion did not decode. Mark any that are not income as <code>not_income</code> under <code>overrides.transactions</code>.</p>
+${cfg.incomeRules?.length ? `<div class="note">Rows labelled ${cfg.incomeRules.map((r) => `“${esc(r.label ?? "rule")}”`).join(", ")} come from a standing rule in the config. Token compensation from employment is normally declared through the salary certificate (Lohnausweis): check what your employer reported, and at which date and value, so it is not taxed twice.</div>` : ""}
 ${table(
   [
     { h: "Date", f: (r) => fmtDate(r.time) },
@@ -114,7 +115,7 @@ ${table(
     { h: "Asset", f: (r) => esc(r.symbol) },
     { h: "Quantity", n: 1, f: (r) => fmtQty(r.qty) },
     { h: "Value CHF", n: 1, f: (r) => (r.unpriced ? `<span class="unknown">no price</span>` : fmtCHF(r.value) + (r.priceFixed ? ` <span class="unknown" title="Zerion's price was an outlier; nearest sane price used">*</span>` : "")) },
-    { h: "Basis", f: (r) => `<span class="${r.basis === "probable" ? "unknown" : "met"}">${r.basis}</span>` },
+    { h: "Basis", f: (r) => `<span class="${r.basis === "probable" ? "unknown" : "met"}">${esc(r.basis)}</span>` },
     { h: "Tx", f: hash },
   ],
   [...result.income].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)),
@@ -164,6 +165,13 @@ ${table(
 )}
 ${bigReview.length > 200 ? `<p class="meta">Showing the 200 largest of ${bigReview.length}; the full list is in review.csv.</p>` : ""}
 ${
+  result.validatorDeposits.length && result.validatorsResolved
+    ? `<div class="note"><b>ETH validator staking.</b> ${cfg.validators.map((v) => `${esc(v.label)}: active ${esc(v.activeFrom)} to ${esc(v.activeTo ?? "today")}, ${fmtQty(v.rewardsEth)} ETH consensus rewards in total`).join("; ")}. Exit dates and reward totals come from a beacon chain explorer and are entered in the config. Staked ETH is counted as wealth while a validator is active. Rewards are spread evenly over the active period and valued at the median ETH price of that part of the year, so the income rows marked “validator rewards (est.)” are estimates; execution-layer tips from block proposals are not included.</div>`
+    : result.validatorDeposits.length
+    ? `<div class="note bad"><b>ETH validator staking — confirm.</b> ${result.validatorDeposits.map((v) => `${fmtQty(v.qty)} ETH sent to the beacon chain deposit contract on ${fmtDate(v.time)} from ${esc(v.wallet)}`).join("; ")}. Validator exits and rewards are credited without a transaction, so they are invisible here. Section 1 counts the deposited ETH, less any ETH the wallet later spent beyond what its history explains, as still yours (“in DeFi”). Confirm whether each validator is still active or where the ETH went, and add the consensus rewards (taxable income) from a validator explorer.</div>`
+    : ""
+}
+${
   estimated.length || result.anomalies.length || result.priceFixes.length
     ? `<div class="note"><b>Data quality.</b><ul>
 ${result.priceFixes.length ? `<li>${result.priceFixes.length} transfer(s) had a Zerion price more than 25× off that token's other prices and were revalued at the nearest sane price: ${result.priceFixes.slice(0, 8).map((f) => `${fmtQty(f.qty)} ${esc(f.symbol)} on ${fmtDate(f.time)} (CHF ${fmtCHF(f.zerionPrice, 4)} → ${fmtCHF(f.usedPrice, 4)})`).join("; ")}${result.priceFixes.length > 8 ? "…" : ""}. Check these against a market source.</li>` : ""}
@@ -198,7 +206,7 @@ ${
   <li><b>Tax year.</b> 1 January to 31 December ${year}, Europe/Zurich time.</li>
   <li><b>Own transfers.</b> Movements between the listed wallets, and bridge transfers matched by asset, amount and time, are neutral.</li>
   <li><b>Income not visible on-chain.</b> Rewards that accrue inside a token without a claim — rebasing tokens such as stETH or Aave aTokens, and value-accruing tokens such as wstETH, rETH or vault shares — produce no transaction and are not in section 2. Estimate them from the protocol's statements.</li>
-  <li><b>DeFi positions.</b> Deposits and withdrawals are treated as neutral; the receipt token is what is valued at year end. Open loans reduce taxable wealth and loan interest is deductible, but neither can be rebuilt historically from this data — add them by hand.</li>
+  <li><b>DeFi positions.</b> Deposits and withdrawals are treated as neutral. Where a deposit returns a receipt token, that token is valued at year end; where it does not, the deposited amount is carried at the underlying asset's price (“in DeFi”) until a matching withdrawal, without accrued interest. Open loans reduce taxable wealth and loan interest is deductible, but neither can be rebuilt historically from this data — add them by hand.</li>
   <li><b>NFTs</b> are taxable wealth at market value but are not valued here.</li>
   <li><b>Cost basis</b> for received tokens is the CHF market value on receipt; airdrops sent from a normal address therefore look like purchases at market price.</li>
 </ul>

@@ -52,13 +52,15 @@ npm test
 
 ## Configuration: `tasx.config.json`
 
-- `taxYear`: calendar year to report.
+- `taxYears`: calendar years to report, for example `[2023, 2024, 2025]`. History is fetched once and shared; with more than one year a side-by-side `out/overview.html` is written too.
 - `canton`: shown on the report.
 - `netIncomeCHF`: your net income for the year, used for the "gains below 50% of income" criterion. Optional.
 - `reviewThresholdCHF`: smallest external transfer listed for review in the HTML report (the CSV has all of them).
 - `wallets`: `{ label, address }` for each EVM or Solana address.
 - `notCovered`: accounts Zerion cannot read (exchanges, other chains). Listed on the report as a reminder to declare them separately.
-- `overrides.prices`: CHF year-end price by symbol or Zerion fungible ID. Use this for the official ESTV Kursliste rates, which take precedence over market prices: `{ "ETH": 2345.67 }`.
+- `incomeRules`: standing income rules, `{ wallet, symbol, label }`. Every receipt of that token in that wallet counts as income, for example vested tokens.
+- `validators`: Ethereum validators funded from your wallets, `{ label, depositWallet, withdrawalWallet, principalEth, activeFrom, activeTo, exitDate, rewardsEth }`. Exits and rewards are credited without a transaction, so take these from a beacon chain explorer. Staked ETH counts as wealth until `exitDate`; rewards are spread evenly over the active period.
+- `overrides.pricesByYear`: CHF year-end price by symbol or Zerion fungible ID, per year. Use this for the official ESTV Kursliste rates, which take precedence over market prices: `{ "2025": { "ETH": 2345.67 } }`.
 - `overrides.transactions`: reclassify a transaction by hash: `income`, `not_income`, `internal`, `gift` or `ignore`.
 
 ## Rules the engine applies
@@ -70,6 +72,8 @@ npm test
 - Cost basis of anything received is its CHF value on receipt.
 - Receipts and sends whose app is a known exchange or bridge are neutral and kept out of the review list.
 - A Zerion price more than 25× off the median of that token's other prices in your history is replaced by the nearest-in-time sane price and listed under "Data quality".
+- ETH sent to the beacon chain deposit contract is a validator stake and stays on the books. A deposit that returns no receipt token is carried at the underlying asset's price until a matching withdrawal.
+- A receipt from a transaction your own wallet sent counts as probable income unless it comes from a lending app or pays out ETH or a stablecoin; those go to the review list.
 - Failed transactions move nothing but their gas is deducted.
 - Transactions Zerion flags as spam are excluded.
 

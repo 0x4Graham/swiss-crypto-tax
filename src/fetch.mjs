@@ -28,12 +28,11 @@ export function pointAt(points, tsMs) {
 }
 
 /**
- * Everything needed for one wallet: full decoded history up to the end of the
- * tax year (CHF values at transaction time), today's positions, and the
- * wallet value chart used to cross-check opening and closing balances.
+ * One wallet's full decoded history up to `endMs` (CHF values at transaction
+ * time) and today's positions. Fetched once and shared by every tax year.
  */
-export async function fetchWallet(client, wallet, { startMs, endMs, now = Date.now(), log = () => {} }) {
-  const out = { wallet, transactions: [], positions: [], openingValue: null, closingValue: null, errors: [] };
+export async function fetchWallet(client, wallet, { endMs, now = Date.now(), log = () => {} }) {
+  const out = { wallet, transactions: [], positions: [], errors: [] };
   const closed = endMs < now;
   const base = `/wallets/${wallet.address}`;
 
@@ -52,19 +51,10 @@ export async function fetchWallet(client, wallet, { startMs, endMs, now = Date.n
   } catch (e) {
     if (!(e instanceof ZerionError)) throw e;
     out.errors.push(`transactions: ${e.message}`);
-    if (e.status === 400 || e.status === 401 || (e.status === 429 && /quota/.test(e.message))) return out;
+    return out;
   }
 
-  const optional = async (name, fn) => {
-    try {
-      await fn();
-    } catch (e) {
-      if (!(e instanceof ZerionError)) throw e;
-      out.errors.push(`${name}: ${e.message}`);
-    }
-  };
-
-  await optional("positions", async () => {
+  try {
     // Solana addresses only support simple (wallet) positions
     const scope = wallet.address.startsWith("0x") ? "no_filter" : "only_simple";
     const res = await client.get(`${base}/positions/`, {
@@ -74,19 +64,27 @@ export async function fetchWallet(client, wallet, { startMs, endMs, now = Date.n
       sort: "value",
     });
     out.positions = res.data ?? [];
-  });
+  } catch (e) {
+    if (!(e instanceof ZerionError)) throw e;
+    out.errors.push(`positions: ${e.message}`);
+  }
+  return out;
+}
 
-  await optional("opening value chart", async () => {
-    const res = await client.get(`${base}/charts/${periodFor(startMs, now)}`, { currency: CURRENCY });
-    out.openingValue = pointAt(res.data?.attributes?.points, startMs);
-  });
-
-  await optional("closing value chart", async () => {
-    const at = Math.min(endMs, now);
-    const res = await client.get(`${base}/charts/${periodFor(at, now)}`, { currency: CURRENCY });
-    out.closingValue = pointAt(res.data?.attributes?.points, at);
-  });
-
+/** Zerion's own wallet value at the start and end of a tax year, as a cross-check. */
+export async function fetchWalletValues(client, wallet, { startMs, endMs, now = Date.now() }) {
+  const out = { openingValue: null, closingValue: null, errors: [] };
+  const at = async (key, tsMs) => {
+    try {
+      const res = await client.get(`/wallets/${wallet.address}/charts/${periodFor(tsMs, now)}`, { currency: CURRENCY });
+      out[key] = pointAt(res.data?.attributes?.points, tsMs);
+    } catch (e) {
+      if (!(e instanceof ZerionError)) throw e;
+      out.errors.push(`${key} chart: ${e.message}`);
+    }
+  };
+  await at("openingValue", startMs);
+  await at("closingValue", Math.min(endMs, now));
   return out;
 }
 
