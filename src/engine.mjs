@@ -28,6 +28,8 @@ export const CATEGORY = {
   receive_self: "Self-initiated receipt of a major asset (withdrawal or reward?)",
   not_income: "Receipt, not income (manual override)",
   trade: "Trade (swap)",
+  buy_fiat: "Bought with fiat on an exchange",
+  sell_fiat: "Sold for fiat on an exchange",
   internal: "Internal transfer between own wallets",
   bridge: "Bridge between own wallets (matched)",
   receive_external: "Received from external address",
@@ -80,6 +82,7 @@ export function normalizeTx(tx, wallet) {
       qty: num(t.quantity),
       value: t.value ?? null,
       price: t.price ?? null,
+      quote: t._quote ?? null,
       sender: normAddr(t.sender),
       recipient: normAddr(t.recipient),
       internal: false,
@@ -104,7 +107,9 @@ export function normalizeTx(tx, wallet) {
     app: a.application_metadata?.name ?? tx.relationships?.dapp?.data?.id ?? "",
     transfers,
     fee,
-    category: null,
+    category: a._category ?? null,
+    incomeLabel: a._incomeLabel,
+    exchange: wallet.exchange === true,
   };
 }
 
@@ -117,7 +122,8 @@ function matchBridges(txs, { windowMs = 6 * 3600_000 } = {}) {
   const lone = (tx, dir) =>
     tx.status === "confirmed" &&
     tx.transfers.length > 0 &&
-    tx.transfers.every((t) => t.dir === dir && t.kind === "fungible" && !t.internal);
+    // an exchange leg may already be internal because the statement names one of the own wallets
+    tx.transfers.every((t) => t.dir === dir && t.kind === "fungible" && (!t.internal || tx.exchange));
   const outs = txs.filter((tx) => ["send", "execute", "deposit"].includes(tx.op) && lone(tx, "out"));
   const ins = txs.filter((tx) => ["receive", "execute", "withdraw"].includes(tx.op) && lone(tx, "in"));
   const used = new Set();
@@ -140,6 +146,73 @@ function matchBridges(txs, { windowMs = 6 * 3600_000 } = {}) {
     o.bridgePeer = hit.hash;
     hit.bridgePeer = o.hash;
   }
+}
+
+const FIAT_PROXY = { USD: ["USDC", "USDT", "DAI"], EUR: ["EURE", "EURC", "EURS"], USDC: ["USDC"], USDT: ["USDT", "USDC"] };
+
+/**
+ * Exchange records name assets by ticker and often price them in the quote
+ * currency. Map each ticker to the on-chain asset with the same symbol so
+ * balances and cost basis pool together, then value anything without a CHF
+ * amount from the nearest CHF price seen in the wallets' own history.
+ */
+function alignExchangeAssets(txs) {
+  const counts = new Map(); // SYMBOL -> Map(fid -> { n, name })
+  const seen = new Map(); // SYMBOL -> [[time, price]]
+  for (const tx of txs) {
+    if (tx.exchange) continue;
+    for (const t of tx.transfers) {
+      if (t.kind !== "fungible") continue;
+      const S = t.symbol.toUpperCase();
+      if (!counts.has(S)) counts.set(S, new Map());
+      const c = counts.get(S);
+      c.set(t.fid, { n: (c.get(t.fid)?.n ?? 0) + 1, name: t.name, symbol: t.symbol });
+      if (t.price > 0) (seen.get(S) ?? seen.set(S, []).get(S)).push([tx.time, t.price]);
+    }
+  }
+  const best = new Map([...counts].map(([S, c]) => [S, [...c].sort((a, b) => b[1].n - a[1].n)[0]]));
+  const nearest = (S, time) => {
+    const pts = seen.get(S);
+    if (!pts?.length) return null;
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid][0] < time) lo = mid + 1;
+      else hi = mid;
+    }
+    const cand = [pts[lo - 1], pts[lo]].filter(Boolean).sort((a, b) => Math.abs(a[0] - time) - Math.abs(b[0] - time))[0];
+    return cand ? cand[1] : null;
+  };
+  const chfPer = (symbol, time) => {
+    const S = symbol.toUpperCase();
+    if (S === "CHF") return 1;
+    for (const proxy of FIAT_PROXY[S] ?? [S]) {
+      const p = nearest(proxy, time);
+      if (p != null) return p;
+    }
+    return null;
+  };
+  let unpriced = 0;
+  for (const tx of txs) {
+    if (!tx.exchange) continue;
+    for (const t of tx.transfers) {
+      const hit = best.get(t.symbol.toUpperCase());
+      if (hit) Object.assign(t, { fid: hit[0], symbol: hit[1].symbol, name: hit[1].name });
+      else t.fid = `cex:${t.symbol.toUpperCase()}`;
+      if (t.value == null) {
+        const rate = t.quote ? chfPer(t.quote.symbol, tx.time) : null;
+        if (rate != null) t.value = t.quote.amount * rate;
+        else {
+          const own = chfPer(t.symbol, tx.time);
+          if (own != null) t.value = t.qty * own;
+        }
+        if (t.value != null && t.qty > 0) t.price = t.value / t.qty;
+        else unpriced++;
+      }
+    }
+  }
+  return unpriced;
 }
 
 /**
@@ -232,8 +305,14 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
       t.internal = t.dir === "out" ? own.has(t.recipient) && t.recipient !== tx.wallet : own.has(t.sender) && t.sender !== tx.wallet;
     }
   }
+  alignExchangeAssets(txs);
   const priceFixes = fixOutlierPrices(txs);
   matchBridges(txs);
+  // Exchanges known only from a trade export: no balances, and what arrives
+  // on-chain from them was already bought there, so it opens no new lot.
+  const tradesOnly = walletData.filter((w) => w.wallet.tradesOnly);
+  const noBalance = new Set(tradesOnly.map((w) => normAddr(w.wallet.address)));
+  const boughtElsewhere = tradesOnly.length ? new RegExp(tradesOnly.map((w) => w.wallet.label).join("|"), "i") : null;
   for (const tx of txs) {
     tx.category ??= categorize(tx);
     // Standing rules from the config, e.g. "this token arriving in this wallet is vested pay".
@@ -262,7 +341,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
     if (!a) assets.set(t.fid, (a = { fid: t.fid, symbol: t.symbol, name: t.name, lastPrice: null, byWallet: new Map(), lots: [] }));
     return a;
   };
-  const move = (a, wallet, delta) => a.byWallet.set(wallet, (a.byWallet.get(wallet) ?? 0) + delta);
+  const move = (a, wallet, delta) => noBalance.has(wallet) || a.byWallet.set(wallet, (a.byWallet.get(wallet) ?? 0) + delta);
   const consume = (a, qty) => {
     let cost = 0;
     let shortQty = 0;
@@ -334,7 +413,8 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
     const ins = fung.filter((t) => t.dir === "in");
     const outValue = sum(outs, (t) => t.value);
     const inValue = sum(ins, (t) => t.value);
-    const isTrade = tx.category === "trade";
+    const isTrade = ["trade", "buy_fiat", "sell_fiat"].includes(tx.category);
+    const noLot = tx.category === "exchange_withdrawal" && boughtElsewhere?.test(tx.app);
 
     if (tx.category === "staking_deposit") {
       for (const t of outs) validatorDeposits.push({ time: tx.time, wallet: tx.walletLabel, qty: t.qty, value: t.value });
@@ -383,7 +463,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {}, incomeRu
       const a = assetOf(t);
       if (t.price != null) a.lastPrice = t.price;
       move(a, tx.wallet, t.qty);
-      if (t.internal) continue;
+      if (t.internal || noLot) continue;
       // acquisition cost: CHF value at receipt; for a trade with no priced leg use the other side
       const value = t.value ?? (isTrade && ins.length === 1 ? outValue || null : null);
       a.lots.push({ qty: t.qty, unitCost: t.qty > 0 && value != null ? value / t.qty : 0, time: tx.time });

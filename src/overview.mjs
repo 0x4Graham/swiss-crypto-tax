@@ -84,7 +84,7 @@ function bars(title, note, rows, legend) {
     .join("")}<div class="legend">${legend.map(([c, l]) => `<span><i class="seg ${c}"></i>${esc(l)}</span>`).join("")}</div>${note ? `<p class="fine">${esc(note)}</p>` : ""}</div>`;
 }
 
-export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount }) {
+export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount, exchanges = [] }) {
   const years = S.map((s) => s.taxYear);
   const span = `${years[0]}–${years.at(-1)}`;
   const ruleLabels = (cfg.incomeRules ?? []).map((r) => r.label ?? "rule");
@@ -203,7 +203,7 @@ export function buildOverviewHtml({ summaries: S, cfg, generatedAt, walletCount 
 <header>
   <div class="eyebrow">Switzerland · Privatvermögen · CHF</div>
   <h1>Crypto tax ${span}</h1>
-  <p>${walletCount} self-custody wallets, rebuilt from on-chain history through the Zerion API. Wealth is the 31 December value for the securities schedule (Wertschriftenverzeichnis); income is rewards, airdrops and vested tokens at their value on receipt. First pass as of ${fmtDate(generatedAt)}: the open questions below can move these figures substantially.</p>
+  <p>${walletCount} self-custody wallets, rebuilt from on-chain history through the Zerion API${exchanges.length ? `, plus exchange records from ${esc(exchanges.join(", "))}` : ""}. Wealth is the 31 December value for the securities schedule (Wertschriftenverzeichnis); income is rewards, airdrops and vested tokens at their value on receipt. First pass as of ${fmtDate(generatedAt)}: the open questions below can move these figures substantially.</p>
 </header>
 
 <section>

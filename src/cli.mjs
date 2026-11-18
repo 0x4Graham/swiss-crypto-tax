@@ -5,6 +5,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { demoData, demoPrices, demoWallets } from "./demo.mjs";
 import { runEngine, traderIndicators } from "./engine.mjs";
+import { cexAddress } from "./exchanges/common.mjs";
+import { importCoinbase } from "./exchanges/coinbase.mjs";
+import { fetchGate, Gate } from "./exchanges/gate.mjs";
+import { importKrakenTrades } from "./exchanges/kraken.mjs";
 import { fetchPriceAt, fetchWallet, fetchWalletValues } from "./fetch.mjs";
 import { buildOverviewHtml } from "./overview.mjs";
 import { buildCsvs, buildHtml } from "./report.mjs";
@@ -62,7 +66,32 @@ if (args.demo) {
   }
 }
 
-const labels = new Map(cfg.wallets.map((w) => [normAddr(w.address), w.label]));
+// --- exchange accounts: statement files and the Gate API ---
+const ex = args.demo ? {} : cfg.exchanges ?? {};
+const exchangeWallet = (label, extra = {}) => ({ wallet: { label, address: cexAddress(label), exchange: true, ...extra }, transactions: [], positions: [], errors: [] });
+const addExchange = async (label, extra, load) => {
+  const w = exchangeWallet(label, extra);
+  try {
+    Object.assign(w, await load());
+  } catch (e) {
+    w.errors.push(e.message);
+  }
+  log(`${label}: ${w.transactions.length} records${w.errors?.length ? ` · ${w.errors.join(" · ")}` : ""}`);
+  walletData.push({ positions: [], errors: [], ...w });
+};
+if (ex.coinbase?.file) await addExchange("Coinbase", {}, async () => ({ transactions: importCoinbase(await readFile(ex.coinbase.file, "utf8")).transactions }));
+if (ex.kraken?.tradesFile) await addExchange("Kraken", { tradesOnly: true }, async () => ({ transactions: importKrakenTrades(await readFile(ex.kraken.tradesFile, "utf8")).transactions }));
+if (ex.gate) {
+  await addExchange("Gate", {}, async () => {
+    const gate = new Gate({ key: process.env.GATE_API_KEY, secret: process.env.GATE_API_SECRET, host: process.env.GATE_API_HOST || undefined, refresh: args.refresh, log });
+    const r = await fetchGate(gate, { since: Date.parse(ex.gate.since ?? "2020-01-01"), until: Math.min(lastEndMs, now) });
+    log(`Gate: ${JSON.stringify(r.counts)} · ${gate.stats.requests} requests (+${gate.stats.cacheHits} cached)`);
+    if (r.accountBookTypes) await writeFile(path.join(args.out, "gate-account-book-types.json"), JSON.stringify(r.accountBookTypes, null, 2)).catch(() => {});
+    return { transactions: r.transactions, errors: [...r.errors, ...(r.notes ?? [])], balancesToday: r.balances };
+  });
+}
+
+const labels = new Map(walletData.map((w) => [normAddr(w.wallet.address), w.wallet.label]));
 const summaries = [];
 
 for (const year of years) {
@@ -72,7 +101,7 @@ for (const year of years) {
 
   const values = [];
   for (const w of walletData) {
-    values.push(args.demo ? { openingValue: w.openingValue, closingValue: w.closingValue, errors: [] } : w.transactions.length ? await fetchWalletValues(client, w.wallet, { startMs, endMs, now }) : { openingValue: null, closingValue: null, errors: [] });
+    values.push(args.demo ? { openingValue: w.openingValue, closingValue: w.closingValue, errors: [] } : w.transactions.length && !w.wallet.exchange ? await fetchWalletValues(client, w.wallet, { startMs, endMs, now }) : { openingValue: null, closingValue: null, errors: [] });
   }
   const priceAt = args.demo
     ? async (h) => (demoPrices[h.fid] != null ? { value: demoPrices[h.fid], tsMs: endMs } : null)
@@ -168,7 +197,7 @@ Tax year ${year}${provisional ? " (provisional)" : ""}
 
 if (summaries.length > 1) {
   const file = path.join(args.out, "overview.html");
-  await writeFile(file, buildOverviewHtml({ summaries, cfg, generatedAt: now, walletCount: cfg.wallets.length }));
+  await writeFile(file, buildOverviewHtml({ summaries, cfg, generatedAt: now, walletCount: cfg.wallets.length, exchanges: walletData.filter((w) => w.wallet.exchange && w.transactions.length).map((w) => w.wallet.label + (w.wallet.tradesOnly ? " (trades only)" : "")) }));
   console.log(`\nMulti-year overview       ${file}`);
 }
 if (client) console.log(`API requests              ${client.stats.requests} (+${client.stats.cacheHits} from cache)`);

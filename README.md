@@ -63,6 +63,20 @@ npm test
 - `overrides.pricesByYear`: CHF year-end price by symbol or Zerion fungible ID, per year. Use this for the official ESTV Kursliste rates, which take precedence over market prices: `{ "2025": { "ETH": 2345.67 } }`.
 - `overrides.transactions`: reclassify a transaction by hash: `income`, `not_income`, `internal`, `gift` or `ignore`.
 
+## Exchange accounts
+
+Exchanges are added under `exchanges` in the config and treated like wallets, so a withdrawal to one of your wallets (or a deposit from one) is matched and neutral, and coins keep the cost basis they were bought at.
+
+| Exchange | Source | Config | Gives |
+| - | - | - | - |
+| Coinbase | "Statement – All accounts" CSV, generated in CHF | `"coinbase": { "file": "/path/to/statement.csv" }` | Balances, trades, rewards as income |
+| Kraken | Spot trades CSV | `"kraken": { "tradesFile": "/path/to/trades.csv" }` | Turnover, cost basis and gains only. The export has no deposits or withdrawals, so no balances |
+| Gate | API v4 | `"gate": { "since": "2020-01-01" }` plus `GATE_API_KEY` and `GATE_API_SECRET` in `.env` | Deposits, withdrawals, spot trades, payouts from the account book, today's balances |
+
+For Gate, create an API v4 key with read-only permission on spot and wallet, and no trade or withdrawal rights. History is fetched in 30-day windows and cached under `.cache/gate`, so the first run makes a few hundred requests and later runs only refetch the current window. Set `GATE_API_HOST` if your account is on a regional host. The record types seen in the account book are written to `out/gate-account-book-types.json`.
+
+Amounts quoted in USD, USDT or USDC are converted to CHF with the nearest stablecoin price seen in your own on-chain history. A statement that starts after the account was opened leaves the opening balance out, which shows up as negative balances for that exchange.
+
 ## Rules the engine applies
 
 - The tax year runs 1 January to 31 December in Europe/Zurich time.
