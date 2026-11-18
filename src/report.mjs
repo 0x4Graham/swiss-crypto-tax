@@ -75,7 +75,7 @@ export function buildHtml(d) {
 
 <div class="kpis">
   <div class="kpi"><span>Taxable wealth, 31.12.${year}</span><b>${fmtCHF(wealth)}</b><em>${valued.length} assets${estimated.length ? ` · ${estimated.length} estimated` : ""}</em></div>
-  <div class="kpi"><span>Taxable income ${year}</span><b>${fmtCHF(result.incomeTotal)}</b><em>${result.income.length} reward / airdrop claims</em></div>
+  <div class="kpi"><span>Probable taxable income ${year}</span><b>${fmtCHF(result.incomeTotal)}</b><em>${result.income.length} reward / airdrop receipts${result.incomeProbable ? " · confirm each" : ""}</em></div>
   <div class="kpi"><span>Realised gains (tax-free)</span><b>${fmtCHF(result.realizedTotal)}</b><em>${result.trading.trades} swaps · FIFO${result.realizedIncomplete ? ` · ${result.realizedIncomplete} without full cost basis` : ""}</em></div>
   <div class="kpi"><span>Network fees paid</span><b>${fmtCHF(result.fees.year)}</b><em>${result.fees.count} transactions · not deductible</em></div>
 </div>
@@ -99,12 +99,12 @@ ${table(
 )}
 ${
   chartClose != null
-    ? `<p class="meta">Cross-check: Zerion's own wallet value charts sum to CHF ${fmtCHF(chartClose)} at year end (difference ${fmtCHF(wealth - chartClose)}). A gap usually means DeFi positions whose receipt tokens have no market price, rebasing tokens, or NFTs.</p>`
+    ? `<p class="meta">Cross-check: Zerion's own wallet value charts sum to CHF ${fmtCHF(chartClose)} at year end (difference ${fmtCHF(wealth - chartClose)}). Compare per wallet under “Coverage”. Gaps come from chains the chart does not cover, open loans (the chart nets them off, this table does not), unpriced receipt tokens and NFTs.</p>`
     : ""
 }
 
 <h2>2. Income tax <small>rewards and airdrops received in ${year}</small></h2>
-<p class="lead">Every on-chain claim of staking, lending or liquidity rewards and airdrops, valued in CHF at the moment of receipt. Declare the total as income from movable assets (Ertrag aus beweglichem Vermögen).</p>
+<p class="lead">Rewards and airdrops valued in CHF at the moment of receipt; declare the total as income from movable assets (Ertrag aus beweglichem Vermögen). “Probable” rows are transactions your wallet sent that returned tokens and took nothing: usually a claim, sometimes a withdrawal Zerion did not decode. Mark any that are not income as <code>not_income</code> under <code>overrides.transactions</code>.</p>
 ${table(
   [
     { h: "Date", f: (r) => fmtDate(r.time) },
@@ -113,11 +113,12 @@ ${table(
     { h: "Source", f: (r) => esc(r.app || "—") },
     { h: "Asset", f: (r) => esc(r.symbol) },
     { h: "Quantity", n: 1, f: (r) => fmtQty(r.qty) },
-    { h: "Value CHF", n: 1, f: (r) => (r.unpriced ? `<span class="unknown">no price</span>` : fmtCHF(r.value)) },
+    { h: "Value CHF", n: 1, f: (r) => (r.unpriced ? `<span class="unknown">no price</span>` : fmtCHF(r.value) + (r.priceFixed ? ` <span class="unknown" title="Zerion's price was an outlier; nearest sane price used">*</span>` : "")) },
+    { h: "Basis", f: (r) => `<span class="${r.basis === "probable" ? "unknown" : "met"}">${r.basis}</span>` },
     { h: "Tx", f: hash },
   ],
-  result.income,
-  ["Total", "", "", "", "", "", fmtCHF(result.incomeTotal), ""],
+  [...result.income].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)),
+  ["Total", "", "", "", "", "", fmtCHF(result.incomeTotal), "", ""],
 )}
 
 <h2>3. Capital gains <small>information only</small></h2>
@@ -147,7 +148,7 @@ ${table(
 )}
 
 <h2>5. Items to review <small>transfers to or from addresses outside your wallets, ≥ CHF ${d.reviewThreshold}</small></h2>
-<p class="lead">The chain cannot tell what these were. Receipts may be exchange withdrawals or purchases (not income), or salary, payments and airdrops sent to you (income). Outgoing transfers may be exchange deposits, payments, or gifts (gift tax is cantonal). Reclassify any of them under <code>overrides.transactions</code> by transaction hash: <code>income</code>, <code>internal</code>, <code>gift</code> or <code>ignore</code>.</p>
+<p class="lead">The chain cannot tell what these were. Receipts may be exchange withdrawals or purchases (not income), or salary, payments and airdrops sent to you (income). Outgoing transfers may be exchange deposits, payments, or gifts (gift tax is cantonal). Reclassify any of them under <code>overrides.transactions</code> by transaction hash: <code>income</code>, <code>not_income</code>, <code>internal</code>, <code>gift</code> or <code>ignore</code>.</p>
 ${table(
   [
     { h: "Date", f: (r) => fmtDate(r.time) },
@@ -163,8 +164,9 @@ ${table(
 )}
 ${bigReview.length > 200 ? `<p class="meta">Showing the 200 largest of ${bigReview.length}; the full list is in review.csv.</p>` : ""}
 ${
-  estimated.length || result.anomalies.length
+  estimated.length || result.anomalies.length || result.priceFixes.length
     ? `<div class="note"><b>Data quality.</b><ul>
+${result.priceFixes.length ? `<li>${result.priceFixes.length} transfer(s) had a Zerion price more than 25× off that token's other prices and were revalued at the nearest sane price: ${result.priceFixes.slice(0, 8).map((f) => `${fmtQty(f.qty)} ${esc(f.symbol)} on ${fmtDate(f.time)} (CHF ${fmtCHF(f.zerionPrice, 4)} → ${fmtCHF(f.usedPrice, 4)})`).join("; ")}${result.priceFixes.length > 8 ? "…" : ""}. Check these against a market source.</li>` : ""}
 ${estimated.length ? `<li>${estimated.length} holding(s) have no reliable year-end price: ${estimated.slice(0, 12).map((h) => esc(h.symbol)).join(", ")}${estimated.length > 12 ? "…" : ""}.</li>` : ""}
 ${result.anomalies.length ? `<li>${result.anomalies.length} balance(s) came out negative and were counted as zero (${[...new Set(result.anomalies.map((a) => esc(a.symbol)))].slice(0, 12).join(", ")}). Typical causes: rebasing tokens, or history on a chain Zerion does not index.</li>` : ""}
 </ul></div>`
@@ -177,8 +179,9 @@ ${table(
     { h: "Wallet", f: (w) => `<b>${esc(w.wallet.label)}</b><br><code>${esc(w.wallet.address)}</code>` },
     { h: `Tx in ${year}`, n: 1, f: (w) => w.yearTxCount },
     { h: "Tx total", n: 1, f: (w) => w.transactions.length },
-    { h: "Value 1.1. CHF", n: 1, f: (w) => fmtCHF(w.openingValue?.value) },
-    { h: "Value 31.12. CHF", n: 1, f: (w) => fmtCHF(w.closingValue?.value) },
+    { h: "Zerion chart 1.1.", n: 1, f: (w) => fmtCHF(w.openingValue?.value) },
+    { h: "Zerion chart 31.12.", n: 1, f: (w) => fmtCHF(w.closingValue?.value) },
+    { h: "Rebuilt 31.12.", n: 1, f: (w) => fmtCHF(w.rebuiltValue) },
     { h: "Status", f: (w) => (w.errors.length ? `<span class="notmet">${w.errors.map(esc).join("<br>")}</span>` : `<span class="met">loaded</span>`) },
   ],
   wallets,
@@ -212,7 +215,7 @@ export function buildCsvs(d) {
     ),
     "income.csv": toCsv(
       result.income.map((r) => ({ ...r, date: isoDate(r.time) })),
-      ["date", "wallet", "chain", "app", "symbol", "qty", "value", "unpriced", "hash"],
+      ["date", "wallet", "chain", "app", "symbol", "qty", "value", "basis", "unpriced", "priceFixed", "hash"],
     ),
     "realized-gains.csv": toCsv(
       result.realized.map((r) => ({ ...r, date: isoDate(r.time) })),

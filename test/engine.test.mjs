@@ -101,3 +101,36 @@ test("chart helpers pick the right window and the last point before the date", (
   assert.equal(pointAt(pts, 50_000).value, 1);
   assert.equal(pointAt([], 1), null);
 });
+
+test("self-initiated receipts are probable income; exchange and bridge receipts are neutral", async () => {
+  const { tx, xfer } = await import("../src/demo.mjs");
+  const W = "0x1111111111111111111111111111111111111111";
+  const X = "0x2222222222222222222222222222222222222222";
+  const txs = [
+    tx(W, "2025-02-01T00:00:00Z", "receive", "ethereum", [xfer("in", "LDO", 100, 1, X, W)], { sentFrom: W }),
+    tx(W, "2025-02-02T00:00:00Z", "receive", "ethereum", [xfer("in", "USDC", 500, 0.9, X, W)], { app: "Coinbase" }),
+    tx(W, "2025-02-03T00:00:00Z", "receive", "base", [xfer("in", "USDC", 200, 0.9, X, W)], { app: "Relay" }),
+    tx(W, "2025-02-04T00:00:00Z", "receive", "base", [xfer("in", "USDC", 50, 0.9, X, W)]),
+  ];
+  const r = runEngine([{ wallet: { label: "W", address: W }, transactions: txs }], bounds);
+  assert.deepEqual(r.yearTxs.map((t) => t.category), ["claim_like", "exchange_withdrawal", "bridge_in", "receive_external"]);
+  close(r.incomeTotal, 100);
+  assert.equal(r.income[0].basis, "probable");
+  assert.equal(r.review.length, 1);
+});
+
+test("an outlier Zerion price is replaced by the nearest sane one", async () => {
+  const { tx, xfer } = await import("../src/demo.mjs");
+  const W = "0x1111111111111111111111111111111111111111";
+  const X = "0x2222222222222222222222222222222222222222";
+  const txs = [
+    tx(W, "2025-06-17T00:00:00Z", "receive", "ethereum", [xfer("in", "ARB", 1000, 16.8, X, W)], { sentFrom: W }),
+    tx(W, "2025-06-18T00:00:00Z", "receive", "ethereum", [xfer("in", "ARB", 10, 0.05, X, W)]),
+    tx(W, "2025-08-01T00:00:00Z", "receive", "ethereum", [xfer("in", "ARB", 10, 0.09, X, W)]),
+    tx(W, "2025-12-01T00:00:00Z", "trade", "ethereum", [xfer("out", "ARB", 1000, 0.02, W, X), xfer("in", "USDC", 25, 0.8, X, W)]),
+  ];
+  const r = runEngine([{ wallet: { label: "W", address: W }, transactions: txs }], bounds);
+  assert.equal(r.priceFixes.length, 1);
+  close(r.incomeTotal, 1000 * 0.05);
+  close(r.realizedTotal, 1000 * 0.02 - 1000 * 0.05);
+});

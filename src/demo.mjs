@@ -16,7 +16,7 @@ const TOKENS = {
 };
 
 let n = 0;
-const xfer = (dir, sym, qty, price, sender, recipient) => ({
+export const xfer = (dir, sym, qty, price, sender, recipient) => ({
   direction: dir,
   fungible_info: TOKENS[sym],
   quantity: { float: qty, numeric: String(qty) },
@@ -26,14 +26,14 @@ const xfer = (dir, sym, qty, price, sender, recipient) => ({
   recipient,
   act_id: "1",
 });
-const tx = (wallet, date, op, chain, transfers, { app, feeEth = 0.0004, feePrice = 2500, status = "confirmed" } = {}) => ({
+export const tx = (wallet, date, op, chain, transfers, { app, feeEth = 0.0004, feePrice = 2500, status = "confirmed", sentFrom } = {}) => ({
   type: "transactions",
   id: `demo-${++n}`,
   attributes: {
     operation_type: op,
     hash: "0x" + String(n).padStart(64, "0"),
     mined_at: date,
-    sent_from: op === "receive" ? CEX : wallet,
+    sent_from: sentFrom ?? (op === "receive" ? CEX : wallet),
     sent_to: ROUTER,
     status,
     fee: { fungible_info: TOKENS.ETH, quantity: { float: feeEth, numeric: String(feeEth) }, price: feePrice, value: feeEth * feePrice },

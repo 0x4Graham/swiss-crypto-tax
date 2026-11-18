@@ -93,6 +93,7 @@ const data = {
   labelOf: (addr) => labels.get(addr) ?? addr,
   wallets: walletData.map((w) => ({
     ...w,
+    rebuiltValue: sum(valued, (h) => (h.price ?? 0) * (h.byWallet.find(([a]) => a === normAddr(w.wallet.address))?.[1] ?? 0)),
     yearTxCount: result.yearTxs.filter((tx) => tx.wallet === normAddr(w.wallet.address)).length,
   })),
 };
@@ -106,6 +107,8 @@ const summary = {
   provisional,
   wealthCHF: sum(valued, (h) => h.value),
   incomeCHF: result.incomeTotal,
+  incomeProbableCHF: result.incomeProbable,
+  priceFixes: result.priceFixes,
   realizedGainsCHF: result.realizedTotal,
   feesCHF: result.fees.year,
   turnoverCHF: result.trading.turnover,

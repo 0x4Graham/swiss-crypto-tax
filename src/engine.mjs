@@ -20,6 +20,12 @@ import { DAY_MS, normAddr, num, sum } from "./util.mjs";
 
 export const CATEGORY = {
   income: "Income (reward / airdrop claim)",
+  claim_like: "Self-initiated receipt (probable reward / airdrop)",
+  exchange_withdrawal: "Withdrawal from exchange",
+  exchange_deposit: "Deposit to exchange",
+  bridge_in: "Bridge / cross-chain receipt",
+  bridge_out: "Bridge / cross-chain send",
+  not_income: "Receipt, not income (manual override)",
   trade: "Trade (swap)",
   internal: "Internal transfer between own wallets",
   bridge: "Bridge between own wallets (matched)",
@@ -38,6 +44,8 @@ export const CATEGORY = {
 };
 
 const DERIVATIVE_APPS = /hyperliquid|gmx|dydx|synthetix|kwenta|perp|vertex|aevo|lyra|derive|drift|jupiter perps|opyn|ribbon|polymarket/i;
+const EXCHANGE_APPS = /coinbase|gate\.io|binance|kraken|okx|bybit|kucoin|bitstamp|bitfinex|htx|crypto\.com|swissborg|sygnum|bitpanda|luno/i;
+const BRIDGE_APPS = /relay|stargate|li\.fi|lifi|mayan|across|hop|synapse|debridge|orbiter|wormhole|layerzero|socket|bungee|squid|cctp|bridge/i;
 const BORROW_APPS = /aave|compound|morpho|spark|euler|maker|sky|liquity|venus|radiant|fluid|kamino|marginfi/i;
 
 /** Flatten a Zerion transaction into the shape the engine works on. */
@@ -84,6 +92,7 @@ export function normalizeTx(tx, wallet) {
     chain,
     wallet: me,
     walletLabel: wallet.label,
+    selfInitiated: normAddr(a.sent_from) === me,
     time: Date.parse(a.mined_at),
     op: a.operation_type,
     status: a.status,
@@ -128,6 +137,38 @@ function matchBridges(txs, { windowMs = 6 * 3600_000 } = {}) {
   }
 }
 
+/**
+ * Zerion's historical price is occasionally wildly off, typically on a
+ * token's first trading day. A price more than 25× away from the median of
+ * all prices seen for that token in the wallets' own history is replaced by
+ * the nearest-in-time sane one and reported.
+ */
+function fixOutlierPrices(txs, factor = 25) {
+  const seen = new Map();
+  for (const tx of txs)
+    for (const t of tx.transfers)
+      if (t.kind === "fungible" && t.price > 0) {
+        if (!seen.has(t.fid)) seen.set(t.fid, []);
+        seen.get(t.fid).push({ t, time: tx.time, tx });
+      }
+  const fixes = [];
+  for (const obs of seen.values()) {
+    if (obs.length < 3) continue;
+    const sorted = obs.map((o) => o.t.price).sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    const sane = obs.filter((o) => o.t.price <= median * factor && o.t.price >= median / factor);
+    for (const o of obs) {
+      if (sane.includes(o)) continue;
+      const near = sane.reduce((best, s) => (Math.abs(s.time - o.time) < Math.abs(best.time - o.time) ? s : best));
+      fixes.push({ time: o.time, hash: o.tx.hash, wallet: o.tx.walletLabel, symbol: o.t.symbol, qty: o.t.qty, zerionPrice: o.t.price, usedPrice: near.t.price });
+      o.t.price = near.t.price;
+      o.t.value = o.t.qty * near.t.price;
+      o.t.priceFixed = true;
+    }
+  }
+  return fixes;
+}
+
 function categorize(tx) {
   if (tx.status !== "confirmed") return "failed";
   if (!tx.transfers.length) return "fee_only";
@@ -140,8 +181,14 @@ function categorize(tx) {
     case "claim":
       return ins ? "income" : "contract";
     case "receive":
-      return "receive_external";
+      if (EXCHANGE_APPS.test(tx.app)) return "exchange_withdrawal";
+      if (BRIDGE_APPS.test(tx.app)) return "bridge_in";
+      // The wallet called a contract and only got tokens back: a reward or
+      // airdrop claim in most cases (Zerion rarely labels these `claim`).
+      return tx.selfInitiated ? "claim_like" : "receive_external";
     case "send":
+      if (EXCHANGE_APPS.test(tx.app)) return "exchange_deposit";
+      if (BRIDGE_APPS.test(tx.app)) return "bridge_out";
       return "send_external";
     case "deposit":
       return "defi_deposit";
@@ -175,6 +222,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
       t.internal = t.dir === "out" ? own.has(t.recipient) && t.recipient !== tx.wallet : own.has(t.sender) && t.sender !== tx.wallet;
     }
   }
+  const priceFixes = fixOutlierPrices(txs);
   matchBridges(txs);
   for (const tx of txs) {
     tx.category ??= categorize(tx);
@@ -280,7 +328,7 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
       const value = t.value ?? (isTrade && ins.length === 1 ? outValue || null : null);
       a.lots.push({ qty: t.qty, unitCost: t.qty > 0 && value != null ? value / t.qty : 0, time: tx.time });
       if (isTrade && yr) trading.purchases += value ?? 0;
-      if (tx.category === "income" && yr) {
+      if ((tx.category === "income" || tx.category === "claim_like") && yr) {
         income.push({
           time: tx.time,
           wallet: tx.walletLabel,
@@ -292,6 +340,8 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
           qty: t.qty,
           value: t.value,
           unpriced: t.value == null,
+          basis: tx.category === "income" ? "confirmed" : "probable",
+          priceFixed: !!t.priceFixed,
         });
       }
     }
@@ -348,6 +398,8 @@ export function runEngine(walletData, { startMs, endMs, overrides = {} }) {
     anomalies,
     income,
     incomeTotal: sum(income, (i) => i.value),
+    incomeProbable: sum(income.filter((i) => i.basis === "probable"), (i) => i.value),
+    priceFixes,
     realized,
     realizedTotal: sum(gainsKnown, (r) => r.gain),
     realizedIncomplete: realized.length - gainsKnown.length,

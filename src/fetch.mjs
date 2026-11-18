@@ -65,9 +65,11 @@ export async function fetchWallet(client, wallet, { startMs, endMs, now = Date.n
   };
 
   await optional("positions", async () => {
+    // Solana addresses only support simple (wallet) positions
+    const scope = wallet.address.startsWith("0x") ? "no_filter" : "only_simple";
     const res = await client.get(`${base}/positions/`, {
       currency: CURRENCY,
-      "filter[positions]": "no_filter",
+      "filter[positions]": scope,
       "filter[trash]": "only_non_trash",
       sort: "value",
     });

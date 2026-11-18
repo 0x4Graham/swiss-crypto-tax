@@ -7,7 +7,7 @@ It reads the full decoded history of every wallet you list and produces what a S
 | Section | Swiss treatment | How it is computed |
 | - | - | - |
 | Wealth tax | Holdings are taxable wealth at their value on 31 December | Balances rebuilt from history, priced in CHF at year end |
-| Income tax | Staking, lending and liquidity rewards and airdrops are income at CHF value on receipt | Every `claim` transaction in the tax year |
+| Income tax | Staking, lending and liquidity rewards and airdrops are income at CHF value on receipt | Claims, plus receipts from a transaction your own wallet sent (marked "probable") |
 | Capital gains | Tax-free for private investors, losses not deductible (Art. 16 para. 3 DBG) | FIFO in CHF on swaps, shown for information |
 | Trader status | ESTV Kreisschreiben Nr. 36 safe-harbour criteria | Holding period, turnover vs. opening value, gains vs. income, debt, derivatives |
 | Review list | Depends on what the transfer was | Transfers to or from addresses that are not yours |
@@ -59,7 +59,7 @@ npm test
 - `wallets`: `{ label, address }` for each EVM or Solana address.
 - `notCovered`: accounts Zerion cannot read (exchanges, other chains). Listed on the report as a reminder to declare them separately.
 - `overrides.prices`: CHF year-end price by symbol or Zerion fungible ID. Use this for the official ESTV Kursliste rates, which take precedence over market prices: `{ "ETH": 2345.67 }`.
-- `overrides.transactions`: reclassify a transaction by hash: `income`, `internal`, `gift` or `ignore`.
+- `overrides.transactions`: reclassify a transaction by hash: `income`, `not_income`, `internal`, `gift` or `ignore`.
 
 ## Rules the engine applies
 
@@ -68,6 +68,8 @@ npm test
 - Transfers between listed wallets are neutral. A lone outgoing transfer followed within 6 hours by a matching incoming one on another chain or wallet is treated as a bridge.
 - Only swaps (`trade`) realise a gain. DeFi deposits and withdrawals, sends and fees consume cost-basis lots without a gain.
 - Cost basis of anything received is its CHF value on receipt.
+- Receipts and sends whose app is a known exchange or bridge are neutral and kept out of the review list.
+- A Zerion price more than 25× off the median of that token's other prices in your history is replaced by the nearest-in-time sane price and listed under "Data quality".
 - Failed transactions move nothing but their gas is deducted.
 - Transactions Zerion flags as spam are excluded.
 
@@ -77,4 +79,5 @@ npm test
 - Open loans and loan interest are not rebuilt historically. Loans reduce taxable wealth and interest is deductible, so add them by hand.
 - NFTs are not valued.
 - Year-end prices come from Zerion's charts: daily points within the last year, 4-day spacing beyond that.
-- Airdrops distributed from an ordinary address look like a plain receipt and land in the review list, not in income.
+- Airdrops pushed to you by someone else's transaction look like a plain receipt and land in the review list, not in income.
+- Zerion's wallet value chart does not cover every chain (Monad, for example), so the opening value used for the turnover test can be too low.
