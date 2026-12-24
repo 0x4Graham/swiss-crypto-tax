@@ -4,3 +4,5 @@ out/
 node_modules/
 # contains your wallet addresses and personal tax inputs
 tasx.config.json
+# year-end prices pinned for your holdings
+tasx.prices.json

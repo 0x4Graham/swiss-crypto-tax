@@ -19,7 +19,7 @@ export class ZerionError extends Error {
  */
 export class Zerion {
   constructor({ apiKey, cacheDir = ".cache", minIntervalMs = 350, refresh = false, log = () => {} }) {
-    if (!apiKey) throw new Error("ZERION_API_KEY is not set. Copy .env.example to .env and add your key.");
+    if (!apiKey) throw new Error("ZERION_API_KEY is not set. Add it to .env in this folder (\"tasx init\" sets that up). Keys: https://dashboard.zerion.io");
     this.headers = {
       accept: "application/json",
       authorization: `Basic ${Buffer.from(`${apiKey}:`).toString("base64")}`,

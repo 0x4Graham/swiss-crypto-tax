@@ -1,13 +1,18 @@
 {
   "name": "tasx",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Swiss tax reporting for self-custody crypto wallets, built on the Zerion API",
+  "description": "Swiss tax report for crypto wallets and exchange accounts: year-end wealth, income and trading figures in CHF. Runs locally.",
+  "keywords": ["switzerland", "tax", "crypto", "steuererklaerung", "wertschriftenverzeichnis", "zerion", "defi"],
+  "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20.12" },
+  "bin": { "tasx": "bin/tasx.mjs" },
+  "files": ["bin", "src", "README.md", "LICENSE", "tasx.config.example.json", ".env.example"],
   "scripts": {
-    "report": "node src/cli.mjs",
-    "demo": "node src/cli.mjs --demo",
+    "setup": "node bin/tasx.mjs init",
+    "report": "node bin/tasx.mjs report",
+    "demo": "node bin/tasx.mjs demo",
     "test": "node --test test/"
   }
 }

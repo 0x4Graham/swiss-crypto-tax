@@ -6,7 +6,7 @@ const CURRENCY = "chf";
 /** Smallest chart period whose window still reaches back to `tsMs`. */
 export function periodFor(tsMs, now = Date.now()) {
   const ageDays = (now - tsMs) / DAY_MS;
-  if (ageDays <= 355) return "year";
+  if (ageDays <= 363) return "year";
   if (ageDays <= 5 * 365 - 15) return "5years";
   return "max";
 }

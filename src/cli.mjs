@@ -10,6 +10,7 @@ import { importCoinbase } from "./exchanges/coinbase.mjs";
 import { fetchGate, Gate } from "./exchanges/gate.mjs";
 import { importKrakenTrades } from "./exchanges/kraken.mjs";
 import { fetchPriceAt, fetchWallet, fetchWalletValues } from "./fetch.mjs";
+import { DISCLAIMER } from "./init.mjs";
 import { buildOverviewHtml } from "./overview.mjs";
 import { buildCsvs, buildHtml } from "./report.mjs";
 import { fmtCHF, normAddr, sum, yearBounds } from "./util.mjs";
@@ -28,17 +29,26 @@ const { values: args } = parseArgs({
 });
 
 if (args.help) {
-  console.log(`Usage: node src/cli.mjs [--year 2025 | --year 2023,2024,2025] [--config tasx.config.json] [--out out] [--refresh] [--demo]
+  console.log(`tasx — Swiss tax report for crypto wallets and exchange accounts
 
-  --year     Tax year, or a comma-separated list (default: taxYears / taxYear in the config, else last completed year)
-  --refresh  Ignore the on-disk API cache
-  --demo     Build the report from built-in sample data (no API key, no network)`);
+  tasx init      Set up a config and API key in the current folder
+  tasx report    Fetch history and write the reports to ./out (default command)
+  tasx demo      Build a report from built-in sample data: no key, no network
+
+Options for report:
+  --year 2025 | --year 2023,2024,2025   Tax year(s); default: taxYears in the config
+  --config <file>                       Config file (default: tasx.config.json)
+  --out <dir>                           Output folder (default: out)
+  --refresh                             Ignore the on-disk API cache
+
+${DISCLAIMER}`);
   process.exit(0);
 }
 
 const log = (m) => console.error(m);
 const now = Date.now();
 
+if (!args.demo && !existsSync(args.config)) throw new Error(`No ${args.config} in this folder. Run "tasx init" to create one, or "tasx demo" to see a sample report.`);
 const cfg = args.demo
   ? { taxYear: 2025, canton: "ZG", netIncomeCHF: 120000, wallets: demoWallets, notCovered: [], overrides: {} }
   : JSON.parse(await readFile(args.config, "utf8"));
@@ -91,6 +101,14 @@ if (ex.gate) {
   });
 }
 
+// Year-end prices are pinned the first time they are fetched. Zerion's chart
+// gets coarser as a date recedes, so without this a closed year's figures
+// would drift from run to run. --refresh fetches them again.
+const PRICE_FILE = "tasx.prices.json";
+let pinned = {};
+if (!args.demo && !args.refresh && existsSync(PRICE_FILE)) pinned = JSON.parse(await readFile(PRICE_FILE, "utf8"));
+const pinnedBefore = JSON.stringify(pinned);
+
 const labels = new Map(walletData.map((w) => [normAddr(w.wallet.address), w.wallet.label]));
 const summaries = [];
 
@@ -105,7 +123,13 @@ for (const year of years) {
   }
   const priceAt = args.demo
     ? async (h) => (demoPrices[h.fid] != null ? { value: demoPrices[h.fid], tsMs: endMs } : null)
-    : (h) => fetchPriceAt(client, h.fid, valuationTs, now);
+    : async (h) => {
+        const key = `${year}:${h.fid}`;
+        if (pinned[key]) return pinned[key];
+        const p = await fetchPriceAt(client, h.fid, valuationTs, now);
+        if (p?.value > 0 && !provisional) pinned[key] = { value: p.value, tsMs: p.tsMs };
+        return p;
+      };
 
   const result = runEngine(walletData, { startMs, endMs, overrides: cfg.overrides, incomeRules: cfg.incomeRules, validators: cfg.validators });
   log(`${year}: valuing ${result.holdings.length} assets at year end…`);
@@ -209,9 +233,12 @@ Tax year ${year}${provisional ? " (provisional)" : ""}
   Report                  ${path.join(outDir, "report.html")}`);
 }
 
+if (!args.demo && JSON.stringify(pinned) !== pinnedBefore) await writeFile(PRICE_FILE, JSON.stringify(pinned, null, 1));
+
 if (summaries.length > 1) {
   const file = path.join(args.out, "overview.html");
   await writeFile(file, buildOverviewHtml({ summaries, cfg, generatedAt: now, walletCount: cfg.wallets.length, exchanges: walletData.filter((w) => w.wallet.exchange && w.transactions.length).map((w) => w.wallet.label + (w.wallet.tradesOnly ? " (trades only)" : "")) }));
   console.log(`\nMulti-year overview       ${file}`);
 }
 if (client) console.log(`API requests              ${client.stats.requests} (+${client.stats.cacheHits} from cache)`);
+console.log(`\n${DISCLAIMER}`);
