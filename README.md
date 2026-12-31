@@ -4,7 +4,7 @@ Swiss tax figures for your crypto, worked out on your own computer. The command 
 
 You give it your wallet addresses and, if you use them, exchange records. It rebuilds your history and writes a report with what a private investor in Switzerland has to declare: the value of your holdings on 31 December, the income you received during the year, and the trading figures a tax office looks at.
 
-> **This is not tax advice, and it can be wrong.** tasx organises your data according to published Swiss federal practice. It has been checked against a small number of real portfolios, not a wide range of them. Read the [limits](#limits) before you rely on a number, and confirm the treatment with your tax office or a Swiss tax advisor before you file.
+> **This is not tax advice, and it can be wrong.** tasx organises your data according to published Swiss federal practice. It has been checked against a small number of real portfolios, not a wide range of them. Read the [limits](#limits) before you rely on a number, and confirm the treatment with your tax office or a Swiss tax advisor before you file. Use is at your own risk; see the full [disclaimer](#disclaimer).
 
 ## What you get
 
@@ -166,6 +166,20 @@ npm run demo
 ```
 
 `src/engine.mjs` holds the tax rules, `src/exchanges/` the exchange importers, and `src/report.mjs` and `src/overview.mjs` the output.
+
+## Disclaimer
+
+**No tax, legal or financial advice.** This software is an informational tool. Nothing it produces, and nothing in this repository, is tax, legal, accounting or financial advice, and using it does not create an advisory or other professional relationship with the authors or contributors. They are not acting as your tax advisor, fiduciary or representative.
+
+**No warranty.** The software and all of its output are provided "as is" and "as available", without warranty of any kind, express or implied, including but not limited to warranties of accuracy, completeness, merchantability, fitness for a particular purpose and non-infringement. Reports may contain errors, omissions, misclassified transactions and incorrect valuations. The software depends on third-party data (including blockchain indexers, price feeds and exchange exports) that may be incomplete, delayed or wrong, and on an interpretation of Swiss federal and cantonal tax practice that may be mistaken, may not apply to your circumstances, and may be out of date.
+
+**Your responsibility.** You alone are responsible for the completeness and correctness of any tax return or other filing you submit, and for verifying every figure before relying on it. The tax authorities' own assessment, including the rates published by the Swiss Federal Tax Administration, prevails over anything this software produces. Have your figures and their treatment confirmed by a qualified Swiss tax advisor or your cantonal tax office before filing.
+
+**Limitation of liability.** To the maximum extent permitted by applicable law, the authors and contributors shall not be liable for any claim, damages or other liability, whether direct, indirect, incidental, special, consequential or punitive, arising out of or in connection with the software or its use. This includes, without limitation, additional tax assessments, back taxes, interest, penalties, fines, professional fees, lost profits and loss of data, whether in an action of contract, tort or otherwise, and even if advised of the possibility of such damages. Nothing in this section excludes liability that cannot be excluded under mandatory law.
+
+**No affiliation.** This project is not affiliated with, endorsed by or approved by the Swiss Federal Tax Administration, any cantonal tax authority, Zerion, or any exchange or protocol it reads data from. All trademarks belong to their respective owners.
+
+By using the software you accept these terms. If you do not accept them, do not use it. The [MIT licence](LICENSE) applies in addition to, and is not limited by, this section.
 
 ## Licence
 
