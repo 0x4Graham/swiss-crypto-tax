@@ -8,7 +8,7 @@ import { runEngine, traderIndicators } from "./engine.mjs";
 import { cexAddress } from "./exchanges/common.mjs";
 import { importCoinbase } from "./exchanges/coinbase.mjs";
 import { fetchGate, Gate } from "./exchanges/gate.mjs";
-import { importKrakenTrades } from "./exchanges/kraken.mjs";
+import { fetchKraken, importKrakenTrades, Kraken } from "./exchanges/kraken.mjs";
 import { fetchPriceAt, fetchWallet, fetchWalletValues } from "./fetch.mjs";
 import { DISCLAIMER } from "./init.mjs";
 import { buildOverviewHtml } from "./overview.mjs";
@@ -20,7 +20,7 @@ import { Zerion } from "./zerion.mjs";
 const { values: args } = parseArgs({
   options: {
     year: { type: "string" },
-    config: { type: "string", default: "tasx.config.json" },
+    config: { type: "string", default: "swiss-crypto-tax.config.json" },
     out: { type: "string", default: "out" },
     refresh: { type: "boolean", default: false },
     demo: { type: "boolean", default: false },
@@ -29,15 +29,15 @@ const { values: args } = parseArgs({
 });
 
 if (args.help) {
-  console.log(`tasx — Swiss tax report for crypto wallets and exchange accounts
+  console.log(`swiss-crypto-tax — Swiss tax report for crypto wallets and exchange accounts
 
-  tasx init      Set up a config and API key in the current folder
-  tasx report    Fetch history and write the reports to ./out (default command)
-  tasx demo      Build a report from built-in sample data: no key, no network
+  swiss-crypto-tax init      Set up a config and API key in the current folder
+  swiss-crypto-tax report    Fetch history and write the reports to ./out (default command)
+  swiss-crypto-tax demo      Build a report from built-in sample data: no key, no network
 
 Options for report:
   --year 2025 | --year 2023,2024,2025   Tax year(s); default: taxYears in the config
-  --config <file>                       Config file (default: tasx.config.json)
+  --config <file>                       Config file (default: swiss-crypto-tax.config.json)
   --out <dir>                           Output folder (default: out)
   --refresh                             Ignore the on-disk API cache
 
@@ -48,7 +48,7 @@ ${DISCLAIMER}`);
 const log = (m) => console.error(m);
 const now = Date.now();
 
-if (!args.demo && !existsSync(args.config)) throw new Error(`No ${args.config} in this folder. Run "tasx init" to create one, or "tasx demo" to see a sample report.`);
+if (!args.demo && !existsSync(args.config)) throw new Error(`No ${args.config} in this folder. Run "swiss-crypto-tax init" to create one, or "swiss-crypto-tax demo" to see a sample report.`);
 const cfg = args.demo
   ? { taxYear: 2025, canton: "ZG", netIncomeCHF: 120000, wallets: demoWallets, notCovered: [], overrides: {} }
   : JSON.parse(await readFile(args.config, "utf8"));
@@ -76,7 +76,7 @@ if (args.demo) {
   }
 }
 
-// --- exchange accounts: statement files and the Gate API ---
+// --- exchange accounts: statement files, the Kraken API and the Gate API ---
 const ex = args.demo ? {} : cfg.exchanges ?? {};
 const exchangeWallet = (label, extra = {}) => ({ wallet: { label, address: cexAddress(label), exchange: true, ...extra }, transactions: [], positions: [], errors: [] });
 const addExchange = async (label, extra, load) => {
@@ -90,7 +90,16 @@ const addExchange = async (label, extra, load) => {
   walletData.push({ positions: [], errors: [], ...w });
 };
 if (ex.coinbase?.file) await addExchange("Coinbase", {}, async () => ({ transactions: importCoinbase(await readFile(ex.coinbase.file, "utf8")).transactions }));
-if (ex.kraken?.tradesFile) await addExchange("Kraken", { tradesOnly: true }, async () => ({ transactions: importKrakenTrades(await readFile(ex.kraken.tradesFile, "utf8")).transactions }));
+if (ex.kraken?.api) {
+  // the API ledger has everything the trades export has and more, so it replaces the file
+  await addExchange("Kraken", {}, async () => {
+    const kraken = new Kraken({ key: process.env.KRAKEN_API_KEY, secret: process.env.KRAKEN_API_SECRET, refresh: args.refresh, log });
+    const r = await fetchKraken(kraken, { since: Date.parse(ex.kraken.since ?? "2013-01-01"), until: Math.min(lastEndMs, now) });
+    log(`Kraken: ${JSON.stringify(r.counts)} · ${kraken.stats.requests} requests (+${kraken.stats.cacheHits} cached)`);
+    if (r.counts.ledger) await writeFile(path.join(args.out, "kraken-ledger-types.json"), JSON.stringify(r.ledgerTypes, null, 2)).catch(() => {});
+    return { transactions: r.transactions, errors: r.errors, balancesToday: r.balances };
+  });
+} else if (ex.kraken?.tradesFile) await addExchange("Kraken", { tradesOnly: true }, async () => ({ transactions: importKrakenTrades(await readFile(ex.kraken.tradesFile, "utf8")).transactions }));
 if (ex.gate) {
   await addExchange("Gate", {}, async () => {
     const gate = new Gate({ key: process.env.GATE_API_KEY, secret: process.env.GATE_API_SECRET, host: process.env.GATE_API_HOST || undefined, refresh: args.refresh, log });
@@ -101,10 +110,10 @@ if (ex.gate) {
   });
 }
 
-// Year-end prices are pinned the first time they are fetched. Zerion's chart
+// Year-end prices, including "no price", are pinned the first time they are fetched. Zerion's chart
 // gets coarser as a date recedes, so without this a closed year's figures
 // would drift from run to run. --refresh fetches them again.
-const PRICE_FILE = "tasx.prices.json";
+const PRICE_FILE = "swiss-crypto-tax.prices.json";
 let pinned = {};
 if (!args.demo && !args.refresh && existsSync(PRICE_FILE)) pinned = JSON.parse(await readFile(PRICE_FILE, "utf8"));
 const pinnedBefore = JSON.stringify(pinned);
@@ -125,9 +134,10 @@ for (const year of years) {
     ? async (h) => (demoPrices[h.fid] != null ? { value: demoPrices[h.fid], tsMs: endMs } : null)
     : async (h) => {
         const key = `${year}:${h.fid}`;
-        if (pinned[key]) return pinned[key];
+        if (key in pinned) return pinned[key];
         const p = await fetchPriceAt(client, h.fid, valuationTs, now);
-        if (p?.value > 0 && !provisional) pinned[key] = { value: p.value, tsMs: p.tsMs };
+        // "no price" is pinned too: a coarser chart fetched years later can invent one from a distant point
+        if (!provisional && !p?.failed) pinned[key] = p?.value > 0 ? { value: p.value, tsMs: p.tsMs } : { value: null, tsMs: null };
         return p;
       };
 

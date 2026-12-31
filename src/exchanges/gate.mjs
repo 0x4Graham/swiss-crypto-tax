@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { leg, pseudoTx, tradeTx } from "./common.mjs";
+import { fetchRetry } from "../util.mjs";
 
 const PREFIX = "/api/v4";
 const WINDOW_MS = 30 * 86_400_000; // every history endpoint is limited to 30-day ranges
@@ -39,7 +40,7 @@ export class Gate {
       const ts = String(Math.floor(Date.now() / 1000));
       const sign = createHmac("sha512", this.secret).update(["GET", PREFIX + endpoint, query, EMPTY_BODY_HASH, ts].join("\n")).digest("hex");
       this.stats.requests++;
-      const res = await fetch(`${this.host}${PREFIX}${endpoint}${query ? `?${query}` : ""}`, { headers: { Accept: "application/json", KEY: this.key, Timestamp: ts, SIGN: sign } });
+      const res = await fetchRetry(`${this.host}${PREFIX}${endpoint}${query ? `?${query}` : ""}`, { headers: { Accept: "application/json", KEY: this.key, Timestamp: ts, SIGN: sign } });
       if (res.ok) {
         const body = await res.json();
         if (cache) {

@@ -663,7 +663,7 @@ export function traderIndicators({ trading, realizedTotal, openingValue, netInco
       detail:
         netIncomeCHF > 0
           ? `Realised gains CHF ${realizedTotal.toFixed(0)} vs. net income CHF ${netIncomeCHF.toFixed(0)}.`
-          : `Realised gains CHF ${realizedTotal.toFixed(0)}. Set "netIncomeCHF" in tasx.config.json to evaluate.`,
+          : `Realised gains CHF ${realizedTotal.toFixed(0)}. Set "netIncomeCHF" in swiss-crypto-tax.config.json to evaluate.`,
     },
     {
       criterion: "Investments are not debt-financed",

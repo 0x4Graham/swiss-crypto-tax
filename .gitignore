@@ -6,3 +6,5 @@ node_modules/
 tasx.config.json
 # year-end prices pinned for your holdings
 tasx.prices.json
+swiss-crypto-tax.config.json
+swiss-crypto-tax.prices.json

@@ -4,7 +4,7 @@ import { tx, xfer } from "../src/demo.mjs";
 import { runEngine } from "../src/engine.mjs";
 import { importCoinbase } from "../src/exchanges/coinbase.mjs";
 import { fetchGate } from "../src/exchanges/gate.mjs";
-import { importKrakenTrades } from "../src/exchanges/kraken.mjs";
+import { fetchKraken, importKrakenTrades, Kraken, krakenAsset, krakenSignature, ledgerToTransactions } from "../src/exchanges/kraken.mjs";
 import { yearBounds } from "../src/util.mjs";
 
 const bounds = yearBounds(2025);
@@ -124,4 +124,90 @@ test("Gate: the account book becomes trades, transfers and income with exact bal
   assert.equal(net.XLM, undefined); // cancelled withdrawal and its refund are dropped
   assert.equal(r.notes.length, 1);
   assert.deepEqual(r.balances, [{ symbol: "ETH", qty: 0.099 }]);
+});
+
+test("Kraken API: signature matches the example in Kraken's documentation", () => {
+  const sig = krakenSignature(
+    "/0/private/AddOrder",
+    "1616492376594",
+    "nonce=1616492376594&ordertype=limit&pair=XBTUSD&price=37500&type=buy&volume=1.25",
+    "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg==",
+  );
+  assert.equal(sig, "4/dpxb3iT4tp/ZCVEwSnEsLxx0bqyhLpdfOpc6fn7OR8+UClSV5n9E6aSS8MPtnRfp32bAb0nmbRn6H8ndwLUQ==");
+  assert.deepEqual(["XXBT", "ZEUR", "ETH2.S", "DOT28.S", "XBT.M", "USD.HOLD", "ETH.F", "USDC"].map(krakenAsset), ["BTC", "EUR", "ETH", "DOT", "BTC", "USD", "ETH", "USDC"]);
+});
+
+const T0 = 1740000000;
+const LEDGER = [
+  { id: "L1", refid: "D1", time: T0, type: "deposit", subtype: "", asset: "ZUSD", amount: "1000.0000", fee: "0.0000" },
+  { id: "L2", refid: "T1", time: T0 + 10, type: "trade", subtype: "tradespot", asset: "ZUSD", amount: "-500.0000", fee: "1.3000" },
+  { id: "L3", refid: "T1", time: T0 + 10, type: "trade", subtype: "tradespot", asset: "XETH", amount: "0.2000000000", fee: "0" },
+  { id: "L4", refid: "S1", time: T0 + 20, type: "transfer", subtype: "spottostaking", asset: "XETH", amount: "-0.1000000000", fee: "0" },
+  { id: "L5", refid: "S2", time: T0 + 21, type: "transfer", subtype: "stakingfromspot", asset: "ETH2.S", amount: "0.1000000000", fee: "0" },
+  { id: "L6", refid: "R1", time: T0 + 30, type: "staking", subtype: "", asset: "ETH2.S", amount: "0.0010000000", fee: "0" },
+  { id: "L7", refid: "E1", time: T0 + 31, type: "earn", subtype: "allocation", asset: "DOT.F", amount: "5", fee: "0" },
+  { id: "L8", refid: "E1", time: T0 + 31, type: "earn", subtype: "allocation", asset: "DOT", amount: "-5", fee: "0" },
+  { id: "L9", refid: "W1", time: T0 + 40, type: "withdrawal", subtype: "", asset: "XETH", amount: "-0.0500000000", fee: "0.0005000000" },
+  { id: "L10", refid: "T2", time: T0 + 50, type: "spend", subtype: "", asset: "ZEUR", amount: "-90", fee: "1" },
+  { id: "L11", refid: "T2", time: T0 + 50, type: "receive", subtype: "", asset: "XXBT", amount: "0.001", fee: "0" },
+  { id: "L12", refid: "F1", time: T0 + 60, type: "trade", subtype: "", asset: "ZUSD", amount: "-100", fee: "0" },
+  { id: "L13", refid: "F1", time: T0 + 60, type: "trade", subtype: "", asset: "ZEUR", amount: "92", fee: "0" },
+  { id: "L14", refid: "M1", time: T0 + 70, type: "rollover", subtype: "", asset: "XXBT", amount: "0", fee: "0.00001" },
+];
+
+test("Kraken API: the ledger becomes trades, transfers and income with exact balances", () => {
+  const txs = ledgerToTransactions(LEDGER);
+  // the fiat deposit and the fiat-to-fiat trade leave no crypto movement and are dropped
+  assert.deepEqual(txs.map((t) => t.attributes.operation_type), ["trade", "execute", "execute", "claim", "execute", "execute", "send", "trade", "execute"]);
+  // the trade is valued from its USD side, fee included
+  assert.equal(txs[0].attributes._category, "buy_fiat");
+  assert.deepEqual(txs[0].attributes.transfers.map((t) => [t.direction, t.fungible_info.symbol, t.quantity.float, t._quote.symbol, t._quote.amount]), [["in", "ETH", 0.2, "USD", 501.3]]);
+  assert.equal(txs[3].attributes._incomeLabel, "Kraken rewards");
+  // the withdrawal takes its fee with it
+  close(txs[6].attributes.transfers[0].quantity.float, 0.0505);
+  const net = {};
+  for (const t of txs) for (const x of t.attributes.transfers) net[x.fungible_info.symbol] = (net[x.fungible_info.symbol] ?? 0) + (x.direction === "in" ? 1 : -1) * x.quantity.float;
+  close(net.ETH, 0.2 + 0.001 - 0.0505); // staked ETH is still ETH
+  close(net.DOT, 0); // moving into Earn changes nothing
+  close(net.BTC, 0.001 - 0.00001);
+
+  // in the engine: the staking payout is income at the ETH price seen on-chain
+  const onchain = [tx(W, "2025-02-01T00:00:00Z", "receive", "ethereum", [xfer("in", "ETH", 1, 2250, HOT, W)])];
+  const r = runEngine([chain(onchain), exchange("Kraken", txs)], bounds);
+  assert.equal(r.income.length, 1);
+  assert.equal(r.income[0].basis, "Kraken rewards");
+  close(r.incomeByBasis["Kraken rewards"], 0.001 * 2250);
+});
+
+test("Kraken API: pages by cursor, falls back to offsets, and reports today's balances", async () => {
+  const entry = (i) => ({ refid: `R${i}`, time: T0 + i, type: "staking", subtype: "", asset: "XETH", amount: "0.001", fee: "0" });
+  const pages = (from, n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`L${from + i}`, entry(from + i)]));
+  const calls = [];
+  const make = (reply) => {
+    const k = new Kraken({ key: "k", secret: "c2VjcmV0", minIntervalMs: 0 });
+    k.post = async (endpoint, params = {}) => (calls.push([endpoint, params.cursor ?? null, params.ofs ?? null]), reply(endpoint, params));
+    return k;
+  };
+  const range = { since: Date.UTC(2025, 0, 1), until: Date.UTC(2025, 5, 1) };
+
+  const byCursor = make((e, p) => (e === "Balance" ? { XETH: "0.05", "ETH2.S": "0.1", ZUSD: "12", XXBT: "0" } : p.cursor ? { ledger: pages(50, 3), cursor: { next: null } } : { ledger: pages(0, 50), cursor: { next: "c1" } }));
+  const r = await fetchKraken(byCursor, range);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(calls, [["Ledgers", null, null], ["Ledgers", "c1", null], ["Balance", null, null]]);
+  assert.deepEqual(r.counts, { ledger: 53, trades: 0, payouts: 53 });
+  assert.deepEqual(r.ledgerTypes, { staking: 53 });
+  assert.equal(r.balances.length, 1);
+  close(r.balances[0].qty, 0.15);
+
+  calls.length = 0;
+  const byOffset = make((e, p) => ({ ledger: p.ofs === 50 ? pages(50, 3) : pages(0, 50), count: 250000 }));
+  assert.equal((await byOffset.ledgers(range)).length, 53);
+  assert.deepEqual(calls, [["Ledgers", null, null], ["Ledgers", null, 50]]);
+
+  const denied = make((e) => {
+    if (e === "Ledgers") throw new Error("permission denied");
+    return {};
+  });
+  assert.match((await fetchKraken(denied, range)).errors[0], /^ledger: permission denied/);
+  assert.throws(() => new Kraken({}), /KRAKEN_API_KEY/);
 });

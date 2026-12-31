@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Entry point: `tasx init`, `tasx report` (default), `tasx demo`.
+// Entry point: `swiss-crypto-tax init`, `swiss-crypto-tax report` (default), `swiss-crypto-tax demo`.
 const COMMANDS = new Set(["init", "report", "demo"]);
 const first = process.argv[2];
 const command = COMMANDS.has(first) ? first : "report";
@@ -15,6 +15,6 @@ try {
   }
 } catch (e) {
   console.error(`\nError: ${e.message}`);
-  if (process.env.TASX_DEBUG) console.error(e.stack);
+  if (process.env.SWISS_CRYPTO_TAX_DEBUG) console.error(e.stack);
   process.exit(1);
 }

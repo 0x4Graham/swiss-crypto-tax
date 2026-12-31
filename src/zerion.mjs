@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { fetchRetry } from "./util.mjs";
 
 const BASE_URL = "https://api.zerion.io/v1";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -19,7 +20,7 @@ export class ZerionError extends Error {
  */
 export class Zerion {
   constructor({ apiKey, cacheDir = ".cache", minIntervalMs = 350, refresh = false, log = () => {} }) {
-    if (!apiKey) throw new Error("ZERION_API_KEY is not set. Add it to .env in this folder (\"tasx init\" sets that up). Keys: https://dashboard.zerion.io");
+    if (!apiKey) throw new Error("ZERION_API_KEY is not set. Add it to .env in this folder (\"swiss-crypto-tax init\" sets that up). Keys: https://dashboard.zerion.io");
     this.headers = {
       accept: "application/json",
       authorization: `Basic ${Buffer.from(`${apiKey}:`).toString("base64")}`,
@@ -73,7 +74,7 @@ export class Zerion {
       this.lastRequestAt = Date.now();
       this.stats.requests++;
 
-      const res = await fetch(url, { headers: this.headers });
+      const res = await fetchRetry(url, { headers: this.headers });
       if (res.ok) {
         const body = await res.json();
         await this.#cacheWrite(url, body);

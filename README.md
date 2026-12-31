@@ -1,16 +1,16 @@
 # swiss-crypto-tax
 
-Swiss tax figures for your crypto, worked out on your own computer. The command it installs is called `tasx`.
+Swiss tax figures for your crypto, worked out on your own computer.
 
 You give it your wallet addresses and, if you use them, exchange records. It rebuilds your history and writes a report with what a private investor in Switzerland has to declare: the value of your holdings on 31 December, the income you received during the year, and the trading figures a tax office looks at.
 
-> **This is not tax advice, and it can be wrong.** tasx organises your data according to published Swiss federal practice. It has been checked against a small number of real portfolios, not a wide range of them. Read the [limits](#limits) before you rely on a number, and confirm the treatment with your tax office or a Swiss tax advisor before you file. Use is at your own risk; see the full [disclaimer](#disclaimer).
+> **This is not tax advice, and it can be wrong.** swiss-crypto-tax organises your data according to published Swiss federal practice. It has been checked against a small number of real portfolios, not a wide range of them. Read the [limits](#limits) before you rely on a number, and confirm the treatment with your tax office or a Swiss tax advisor before you file. Use is at your own risk; see the full [disclaimer](#disclaimer).
 
 ## What you get
 
 For each tax year, in CHF:
 
-| Section | Swiss treatment | How tasx works it out |
+| Section | Swiss treatment | How swiss-crypto-tax works it out |
 | - | - | - |
 | Wealth | Holdings are taxable wealth at their value on 31 December (Wertschriftenverzeichnis) | Balances rebuilt from your full history, priced at year end |
 | Debts | Open loans are deductible from wealth (Schuldenverzeichnis) | Loans drawn on lending protocols, less repayments |
@@ -31,14 +31,14 @@ That uses built-in sample data and needs no key and no network.
 
 ## Your data stays with you
 
-tasx runs locally. Your config, API keys and reports are files in the folder you run it from, and nothing is sent to the authors of tasx.
+swiss-crypto-tax runs locally. Your config, API keys and reports are files in the folder you run it from, and nothing is sent to the authors of swiss-crypto-tax.
 
 It does talk to the services it reads from:
 
 - **Zerion** receives your wallet addresses, because that is how it returns their history. You use your own Zerion API key.
-- **Gate** receives signed read-only requests, if you turn the Gate integration on.
+- **Kraken** and **Gate** receive signed read-only requests, if you turn those integrations on.
 
-Coinbase and Kraken are read from files you export yourself.
+Coinbase is read from a file you export yourself, and so is Kraken if you use its trades export instead of the API.
 
 ## Quick start
 
@@ -50,7 +50,7 @@ Make a folder for your tax files and run the setup in it:
 npx github:0x4Graham/swiss-crypto-tax init
 ```
 
-It asks for the tax years, your canton, your wallet addresses, any exchange files and your Zerion key, then writes `tasx.config.json` and `.env` in that folder. Then:
+It asks for the tax years, your canton, your wallet addresses, any exchange files and your Zerion key, then writes `swiss-crypto-tax.config.json` and `.env` in that folder. Then:
 
 ```bash
 npx github:0x4Graham/swiss-crypto-tax report
@@ -58,7 +58,7 @@ npx github:0x4Graham/swiss-crypto-tax report
 
 The first run fetches your whole history, which takes a few minutes for a few thousand transactions. Responses are cached in `.cache/`, so later runs are fast and cost almost no API quota. Pass `--refresh` to fetch again.
 
-Year-end prices are written to `tasx.prices.json` the first time they are fetched and reused after that, so a closed year's figures do not shift between runs. Keep that file with your tax records.
+Year-end prices are written to `swiss-crypto-tax.prices.json` the first time they are fetched and reused after that, so a closed year's figures do not shift between runs. Keep that file with your tax records.
 
 Open `out/<year>/report.html` in a browser. To keep a copy, print it to PDF.
 
@@ -69,23 +69,23 @@ The first report is a draft. To make it right:
 1. **Check the wallet list is complete.** A missing wallet shows up as transfers to an unknown address.
 2. **Classify the transfers** in section 5 of the report. Receipts that were pay, rewards or airdrops are income; exchange withdrawals and purchases are not. Set them by transaction hash under `overrides.transactions`.
 3. **Enter the official ESTV year-end rates** for your larger holdings under `overrides.pricesByYear`. Where the ESTV publishes a rate (Kursliste), it takes precedence over a market price.
-4. **Add what tasx cannot see**: validator exits and rewards, accounts on exchanges or chains it does not read.
+4. **Add what swiss-crypto-tax cannot see**: validator exits and rewards, accounts on exchanges or chains it does not read.
 5. **Run it again.**
 
 ## Configuration
 
-Everything lives in `tasx.config.json`. `tasx init` writes it; edit it by hand to refine.
+Everything lives in `swiss-crypto-tax.config.json`. `swiss-crypto-tax init` writes it; edit it by hand to refine.
 
 | Key | Meaning |
 | - | - |
 | `taxYears` | Calendar years to report, for example `[2024, 2025]` |
-| `canton` | Shown on the report. tasx does not calculate cantonal tax |
+| `canton` | Shown on the report. swiss-crypto-tax does not calculate cantonal tax |
 | `taxStatus` | Set to `"private"` once you are filing as a private investor |
 | `netIncomeCHF` | Your net income, for the "gains below 50% of income" criterion. Optional |
 | `reviewThresholdCHF` | Smallest external transfer listed for review in the report. The CSV has all of them |
 | `wallets` | `{ label, address }` for each EVM or Solana address |
 | `exchanges` | See [Exchange accounts](#exchange-accounts) |
-| `notCovered` | `{ label, reason }` for accounts tasx cannot read, printed on the report as a reminder |
+| `notCovered` | `{ label, reason }` for accounts swiss-crypto-tax cannot read, printed on the report as a reminder |
 | `incomeRules` | `{ wallet, symbol, label, onSalaryCertificate }`: every receipt of that token in that wallet is income, for example vested tokens |
 | `validators` | Ethereum validators you funded. See below |
 | `overrides.pricesByYear` | CHF year-end price by symbol, per year: `{ "2025": { "ETH": 2364.08 } }` |
@@ -93,7 +93,7 @@ Everything lives in `tasx.config.json`. `tasx init` writes it; edit it by hand t
 
 ### Ethereum validators
 
-Validator exits and rewards are credited without a transaction, so tasx cannot see them. It does detect deposits to the beacon chain deposit contract and tells you. Look the validator up on a beacon chain explorer and add:
+Validator exits and rewards are credited without a transaction, so swiss-crypto-tax cannot see them. It does detect deposits to the beacon chain deposit contract and tells you. Look the validator up on a beacon chain explorer and add:
 
 ```json
 {
@@ -117,8 +117,11 @@ Exchanges are treated like wallets. A withdrawal to one of your wallets, or a de
 | Exchange | Source | Config | Gives |
 | - | - | - | - |
 | Coinbase | "Statement – All accounts" CSV, generated in CHF | `"coinbase": { "file": "/path/to/statement.csv" }` | Balances, trades, rewards as income |
-| Kraken | Spot trades CSV | `"kraken": { "tradesFile": "/path/to/trades.csv" }` | Turnover, cost basis and gains. No balances: the export has no deposits or withdrawals |
+| Kraken | API | `"kraken": { "api": true, "since": "2013-01-01" }`, plus `KRAKEN_API_KEY` and `KRAKEN_API_SECRET` in `.env` | Trades, deposits, withdrawals, staking and Earn rewards as income, and balances, from the account ledger |
+| Kraken | Spot trades CSV, if you would rather not create a key | `"kraken": { "tradesFile": "/path/to/trades.csv" }` | Turnover, cost basis and gains. No balances: the export has no deposits or withdrawals |
 | Gate | API v4 | `"gate": { "since": "2020-01-01" }`, plus `GATE_API_KEY` and `GATE_API_SECRET` in `.env` | Spot trades, transfers, payouts and balances from the account book |
+
+For Kraken, create an API key with only the permissions "Query Funds" and "Query Ledger Entries": no trading, deposit or withdrawal rights. Kraken limits how fast the ledger can be read, so the first run takes a few seconds per 50 entries; closed years are cached after that. If both `api` and `tradesFile` are set, the API is used. Margin and futures costs move the balance but are not treated as income or gains.
 
 For Gate, create an API v4 key with read-only permission on spot and wallet, and no trade or withdrawal rights. Set `GATE_API_HOST` in `.env` if your account is on a regional host.
 

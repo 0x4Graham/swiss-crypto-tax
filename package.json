@@ -7,12 +7,12 @@
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20.12" },
-  "bin": { "tasx": "bin/tasx.mjs" },
-  "files": ["bin", "src", "README.md", "LICENSE", "tasx.config.example.json", ".env.example"],
+  "bin": { "swiss-crypto-tax": "bin/swiss-crypto-tax.mjs" },
+  "files": ["bin", "src", "README.md", "LICENSE", "swiss-crypto-tax.config.example.json", ".env.example"],
   "scripts": {
-    "setup": "node bin/tasx.mjs init",
-    "report": "node bin/tasx.mjs report",
-    "demo": "node bin/tasx.mjs demo",
+    "setup": "node bin/swiss-crypto-tax.mjs init",
+    "report": "node bin/swiss-crypto-tax.mjs report",
+    "demo": "node bin/swiss-crypto-tax.mjs demo",
     "test": "node --test test/"
   }
 }

@@ -3,7 +3,7 @@
  * `cex:<name>` and transactions in the same shape Zerion returns, so internal
  * transfers, cost basis and income work the same on and off chain.
  */
-export const FIAT = new Set(["CHF", "EUR", "USD", "GBP"]);
+export const FIAT = new Set(["CHF", "EUR", "USD", "GBP", "CAD", "AUD", "JPY"]);
 const ALIAS = { ETH2: "ETH", XBT: "BTC", XDG: "DOGE" };
 export const sym = (s) => ALIAS[String(s).toUpperCase()] ?? String(s);
 export const cexAddress = (name) => `cex:${name.toLowerCase()}`;

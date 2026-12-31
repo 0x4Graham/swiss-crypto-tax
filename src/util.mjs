@@ -52,3 +52,15 @@ export function toCsv(rows, columns) {
 }
 
 export const sum = (arr, f = (x) => x) => arr.reduce((a, x) => a + (f(x) || 0), 0);
+
+/** fetch that retries when the connection itself fails (timeouts, resets), and names the host when it gives up. */
+export async function fetchRetry(url, options, { tries = 4, baseMs = 2000 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, options);
+    } catch (e) {
+      if (attempt >= tries) throw new Error(`Could not reach ${new URL(url).host} after ${tries} attempts (${e.cause?.code ?? e.cause?.message ?? e.message}). Check your connection and run again: finished requests are cached.`);
+      await new Promise((r) => setTimeout(r, baseMs * 2 ** (attempt - 1)));
+    }
+  }
+}

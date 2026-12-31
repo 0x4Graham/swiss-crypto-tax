@@ -98,7 +98,7 @@ export async function fetchPriceAt(client, fungibleId, tsMs, now = Date.now()) {
     );
     return pointAt(res.data?.attributes?.points, tsMs);
   } catch (e) {
-    if (e instanceof ZerionError && e.status !== 429) return null;
+    if (e instanceof ZerionError && e.status !== 429) return { value: null, tsMs: null, failed: true }; // unknown, as opposed to "Zerion has no price"
     throw e;
   }
 }
