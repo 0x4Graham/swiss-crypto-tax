@@ -1,5 +1,5 @@
 {
-  "name": "tasx",
+  "name": "swiss-crypto-tax",
   "version": "0.2.0",
   "private": true,
   "description": "Swiss tax report for crypto wallets and exchange accounts: year-end wealth, income and trading figures in CHF. Runs locally.",

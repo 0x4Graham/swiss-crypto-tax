@@ -1,6 +1,6 @@
-# tasx
+# swiss-crypto-tax
 
-Swiss tax figures for your crypto, worked out on your own computer.
+Swiss tax figures for your crypto, worked out on your own computer. The command it installs is called `tasx`.
 
 You give it your wallet addresses and, if you use them, exchange records. It rebuilds your history and writes a report with what a private investor in Switzerland has to declare: the value of your holdings on 31 December, the income you received during the year, and the trading figures a tax office looks at.
 
@@ -24,7 +24,7 @@ Output goes to `out/<year>/`: a printable `report.html`, and `holdings.csv`, `in
 To see a report before setting anything up:
 
 ```bash
-npx github:0x4Graham/tasx demo
+npx github:0x4Graham/swiss-crypto-tax demo
 ```
 
 That uses built-in sample data and needs no key and no network.
@@ -47,13 +47,13 @@ You need [Node.js](https://nodejs.org) 20.12 or newer and a Zerion API key from 
 Make a folder for your tax files and run the setup in it:
 
 ```bash
-npx github:0x4Graham/tasx init
+npx github:0x4Graham/swiss-crypto-tax init
 ```
 
 It asks for the tax years, your canton, your wallet addresses, any exchange files and your Zerion key, then writes `tasx.config.json` and `.env` in that folder. Then:
 
 ```bash
-npx github:0x4Graham/tasx report
+npx github:0x4Graham/swiss-crypto-tax report
 ```
 
 The first run fetches your whole history, which takes a few minutes for a few thousand transactions. Responses are cached in `.cache/`, so later runs are fast and cost almost no API quota. Pass `--refresh` to fetch again.
